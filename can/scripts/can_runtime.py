@@ -348,6 +348,18 @@ def list_registered_backends() -> list[str]:
     return [item["interface"] for item in known_interfaces if check_interface_available(item["interface"])]
 
 
+def scan_cansub() -> list[dict]:
+    """通过 mDNS 扫描 CSS Electronics CANsub（USB 或以太网，需安装 python-can-cansub）"""
+    if not check_interface_available("cansub"):
+        return []
+    try:
+        import can
+        configs = can.detect_available_configs(interfaces=["cansub"])
+    except Exception:
+        return []
+    return [{"interface": "cansub", "channel": str(c["channel"]), "status": "detected"} for c in configs]
+
+
 def scan_can_interfaces() -> tuple[list[dict], str | None]:
     """扫描所有可用 CAN 接口"""
     try:
@@ -374,6 +386,17 @@ def scan_can_interfaces() -> tuple[list[dict], str | None]:
             "interface": iface["interface"],
             "channel": iface["channel"],
             "device": "",
+            "vid": "",
+            "pid": "",
+            "status": iface["status"],
+        })
+
+    # 3. 扫描 CSS Electronics CANsub（mDNS）
+    for iface in scan_cansub():
+        results.append({
+            "interface": iface["interface"],
+            "channel": iface["channel"],
+            "device": "CSS Electronics CANsub",
             "vid": "",
             "pid": "",
             "status": iface["status"],
