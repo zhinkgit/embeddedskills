@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -27,6 +28,7 @@ from verify_runtime import (
     get_state_entry,
     is_missing,
     load_full_project_config,
+    load_local_config,
     load_workspace_state,
     report_dir,
     resolve_plan_path,
@@ -229,6 +231,7 @@ class SerialTransport:
     def __init__(self, config: dict):
         self.config = config
         self.ser = None
+        self._rx_buffer = bytearray()
 
     def open(self) -> None:
         try:
@@ -250,13 +253,15 @@ class SerialTransport:
             )
         except Exception as exc:  # pyserial raises SerialException / OSError
             raise RunnerError(f"串口打开失败：{port}（{exc}）", code="serial_open_failed") from exc
+        self._rx_buffer.clear()
 
     def close(self) -> None:
-        if self.ser is not None:
-            try:
+        try:
+            if self.ser is not None:
                 self.ser.close()
-            finally:
-                self.ser = None
+        finally:
+            self.ser = None
+            self._rx_buffer.clear()
 
     def write(self, payload: bytes) -> None:
         if self.ser is None:
@@ -274,6 +279,38 @@ class SerialTransport:
             self.ser.reset_input_buffer()
         except Exception as exc:
             raise RunnerError(f"串口清空输入失败（{exc}）") from exc
+        self._rx_buffer.clear()
+
+    @staticmethod
+    def _consume_chunk(
+        chunk: bytes,
+        buffer: str,
+        decoder: codecs.IncrementalDecoder,
+        pattern: re.Pattern,
+        encoding: str,
+    ) -> tuple[bool, str, str, bytes]:
+        """解码字节块并检测匹配；命中时精确保留匹配之后的未消费字节。"""
+        prev_state = decoder.getstate()
+        decoded = decoder.decode(chunk)
+        candidate = buffer + decoded
+        match = pattern.search(candidate)
+        if not match:
+            return False, candidate, "", b""
+        target_end = match.end()
+        if target_end <= len(buffer):
+            return True, buffer[:target_end], match.group(0), chunk
+        decoder.setstate(prev_state)
+        current = buffer
+        consumed = 0
+        extra_leftover = b""
+        for idx in range(len(chunk)):
+            current += decoder.decode(chunk[idx : idx + 1])
+            consumed = idx + 1
+            if len(current) >= target_end:
+                if len(current) > target_end:
+                    extra_leftover = current[target_end:].encode(encoding, errors="replace")
+                break
+        return True, current[:target_end], match.group(0), extra_leftover + chunk[consumed:]
 
     def read_until(self, pattern: re.Pattern, timeout_sec: float, encoding: str) -> tuple[bool, str, str]:
         if self.ser is None:
@@ -281,6 +318,15 @@ class SerialTransport:
         deadline = time.monotonic() + timeout_sec
         buffer = ""
         decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+        if self._rx_buffer:
+            initial = bytes(self._rx_buffer)
+            self._rx_buffer.clear()
+            matched, buffer, matched_text, leftover = self._consume_chunk(
+                initial, buffer, decoder, pattern, encoding
+            )
+            if matched:
+                self._rx_buffer.extend(leftover)
+                return True, buffer, matched_text
         while time.monotonic() < deadline:
             try:
                 waiting = int(getattr(self.ser, "in_waiting", 0) or 0)
@@ -288,16 +334,18 @@ class SerialTransport:
             except Exception as exc:
                 raise RunnerError(f"串口读取失败（{exc}）") from exc
             if chunk:
-                buffer += decoder.decode(chunk)
-                match = pattern.search(buffer)
-                if match:
-                    return True, buffer, match.group(0)
+                matched, buffer, matched_text, leftover = self._consume_chunk(
+                    chunk, buffer, decoder, pattern, encoding
+                )
+                if matched:
+                    self._rx_buffer.extend(leftover)
+                    return True, buffer, matched_text
             else:
                 time.sleep(0.01)
         buffer += decoder.decode(b"", final=True)
         match = pattern.search(buffer)
         if match:
-            return True, buffer, match.group(0)
+            return True, buffer[: match.end()], match.group(0)
         return False, buffer, ""
 
 
@@ -306,74 +354,191 @@ class SerialTransport:
 # ---------------------------------------------------------------------------
 
 
+_JLINK_ERROR_PATTERNS = (
+    (r"Cannot connect to target", "无法连接目标芯片"),
+    (r"Could not find core", "未找到目标内核"),
+    (r"No J-Link found", "未检测到 J-Link 探针"),
+    (r"Unknown device", "未知芯片型号"),
+    (r"VTarget too low", "目标电压过低"),
+)
+
+
 def _substitute_command(command: list[str], workspace: Path) -> list[str]:
     return [token.replace("{workspace}", str(workspace)) for token in command]
 
 
+def _config_section(full_config: dict, name: str) -> dict:
+    section = full_config.get(name)
+    if isinstance(section, dict) and section:
+        return section
+    workflow_section = (full_config.get("workflow") or {}).get(name)
+    return workflow_section if isinstance(workflow_section, dict) else {}
+
+
+def _resolve_sibling_script(skill: str, script: str) -> Path | None:
+    candidate = ROOT_DIR / skill / "scripts" / script
+    return candidate if candidate.is_file() else None
+
+
+def _resolve_executable(explicit: Any, candidates: tuple[str, ...]) -> str:
+    if not is_missing(explicit):
+        raw = str(explicit).strip()
+        path = Path(raw).expanduser()
+        if path.is_file():
+            return str(path.resolve())
+        found = shutil.which(raw)
+        if found:
+            return found
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
 def _infer_reset_backend(full_config: dict) -> str:
-    if (full_config.get("jlink") or {}).get("device"):
+    if _config_section(full_config, "jlink").get("device"):
         return "jlink"
-    openocd = full_config.get("openocd") or {}
+    openocd = _config_section(full_config, "openocd")
     if openocd.get("board") or (openocd.get("interface") and openocd.get("target")):
         return "openocd"
-    if (full_config.get("probe-rs") or {}).get("chip"):
+    if _config_section(full_config, "probe-rs").get("chip"):
         return "probe-rs"
     return ""
 
 
-def build_reset_command(step: dict, smoke_reset: dict, workspace: Path, full_config: dict) -> list[str] | None:
+def _resolve_reset_context(step: dict, smoke_reset: dict, full_config: dict) -> tuple[str, dict, list[str] | None]:
     step = step or {}
     if step.get("command"):
-        return _substitute_command(list(step["command"]), workspace)
+        return "custom", step, list(step["command"])
     merged = {**(smoke_reset or {}), **step}
     if not step.get("backend") and merged.get("command"):
-        return _substitute_command(list(merged["command"]), workspace)
-
+        return "custom", merged, list(merged["command"])
     backend = merged.get("backend") or _infer_reset_backend(full_config)
+    return backend, merged, None
+
+
+def build_reset_command(
+    step: dict,
+    smoke_reset: dict,
+    workspace: Path,
+    full_config: dict,
+    *,
+    jlink_script_path: Path | None = None,
+) -> list[str] | None:
+    backend, merged, custom_command = _resolve_reset_context(step, smoke_reset, full_config)
+    if custom_command is not None:
+        return _substitute_command(custom_command, workspace)
+
     if not backend or backend == "none":
         if backend == "none":
             return None
         raise RunnerError("reset 步骤未配置 backend，且工程中没有 jlink/openocd/probe-rs 的复位配置")
 
     if backend == "jlink":
-        jlink = full_config.get("jlink") or {}
+        jlink = _config_section(full_config, "jlink")
         device = merged.get("device") or jlink.get("device")
         if is_missing(device):
             raise RunnerError("jlink 复位需要 device：请在 jlink.device 或 reset.device 中配置")
+        helper = _resolve_sibling_script("jlink", "jlink_exec.py")
+        if helper is not None:
+            command = [
+                sys.executable,
+                str(helper),
+                "reset",
+                "--workspace",
+                str(workspace),
+                "--json",
+                "--device",
+                str(device),
+            ]
+            if jlink.get("interface"):
+                command.extend(["--interface", str(jlink["interface"])])
+            if jlink.get("speed"):
+                command.extend(["--speed", str(jlink["speed"])])
+            return command
+        local_config = load_local_config(__file__)
+        executable = _resolve_executable(
+            local_config.get("jlink_exe") or jlink.get("jlink_exe") or jlink.get("exe"),
+            ("JLink.exe", "JLinkExe", "JLink"),
+        )
+        if not executable:
+            raise RunnerError(
+                "未找到 jlink skill 或 JLink 可执行文件（JLink.exe / JLinkExe）；"
+                "请将 JLink 加入 PATH、配置 verify/config.json 的 jlink_exe，或在 reset.command 中自定义复位命令"
+            )
+        script = jlink_script_path or (workspace / ".embeddedskills" / "verify" / "reset.jlink")
         command = [
-            sys.executable,
-            str(ROOT_DIR / "jlink" / "scripts" / "jlink_exec.py"),
-            "reset",
-            "--workspace",
-            str(workspace),
-            "--json",
-            "--device",
+            executable,
+            "-NoGui",
+            "1",
+            "-ExitOnError",
+            "1",
+            "-AutoConnect",
+            "1",
+            "-Device",
             str(device),
         ]
-        if jlink.get("interface"):
-            command.extend(["--interface", str(jlink["interface"])])
-        if jlink.get("speed"):
-            command.extend(["--speed", str(jlink["speed"])])
+        if jlink.get("serial_no"):
+            command.extend(["-SelectEmuBySN", str(jlink["serial_no"])])
+        command.extend(["-CommandFile", str(script)])
         return command
 
     if backend == "openocd":
-        command = [
-            sys.executable,
-            str(ROOT_DIR / "openocd" / "scripts" / "openocd_run.py"),
-            "reset",
-            "--workspace",
-            str(workspace),
-            "--json",
-        ]
-        if merged.get("mode"):
-            command.extend(["--mode", str(merged["mode"])])
+        helper = _resolve_sibling_script("openocd", "openocd_run.py")
+        if helper is not None:
+            command = [
+                sys.executable,
+                str(helper),
+                "reset",
+                "--workspace",
+                str(workspace),
+                "--json",
+            ]
+            if merged.get("mode"):
+                command.extend(["--mode", str(merged["mode"])])
+            return command
+        openocd = _config_section(full_config, "openocd")
+        local_config = load_local_config(__file__)
+        executable = _resolve_executable(
+            local_config.get("openocd_exe") or openocd.get("openocd_exe") or openocd.get("exe"),
+            ("openocd", "openocd.exe"),
+        )
+        if not executable:
+            raise RunnerError(
+                "未找到 openocd skill 或 openocd 可执行文件；"
+                "请将 openocd 加入 PATH、配置 verify/config.json 的 openocd_exe，或在 reset.command 中自定义复位命令"
+            )
+        board = openocd.get("board")
+        interface = openocd.get("interface")
+        target = openocd.get("target")
+        if not board and not (interface and target):
+            raise RunnerError("openocd 独立复位需要配置 openocd.board，或同时配置 openocd.interface 与 openocd.target")
+        mode = str(merged.get("mode") or "run")
+        if mode not in ("run", "halt", "init"):
+            raise RunnerError(f"不支持的 openocd 复位模式：{mode}")
+        command = [executable]
+        if openocd.get("search"):
+            search_path = Path(str(openocd["search"])).expanduser()
+            if not search_path.is_absolute():
+                search_path = workspace / search_path
+            command.extend(["-s", str(search_path.resolve())])
+        if board:
+            command.extend(["-f", str(board)])
+        else:
+            command.extend(["-f", str(interface), "-f", str(target)])
+        if openocd.get("adapter_speed"):
+            command.extend(["-c", f"adapter speed {openocd['adapter_speed']}"])
+        if openocd.get("transport"):
+            command.extend(["-c", f"transport select {openocd['transport']}"])
+        command.extend(["-c", "init", "-c", f"reset {mode}", "-c", "shutdown"])
         return command
 
     if backend == "probe-rs":
         executable = shutil.which("probe-rs")
         if not executable:
             raise RunnerError("未找到 probe-rs 可执行文件")
-        chip = merged.get("device") or (full_config.get("probe-rs") or {}).get("chip")
+        chip = merged.get("device") or _config_section(full_config, "probe-rs").get("chip")
         if is_missing(chip):
             raise RunnerError("probe-rs 复位需要 chip：请在 probe-rs.chip 或 reset.device 中配置")
         return [executable, "reset", "--chip", str(chip)]
@@ -382,10 +547,32 @@ def build_reset_command(step: dict, smoke_reset: dict, workspace: Path, full_con
 
 
 def _run_reset(step: dict, smoke_reset: dict, workspace: Path, full_config: dict, timeout_sec: float = 30) -> str:
-    command = build_reset_command(step, smoke_reset, workspace, full_config)
-    if command is None:
-        return "skipped"
-    result = run_process(command, cwd=workspace, timeout_sec=timeout_sec)
+    backend, _, custom_command = _resolve_reset_context(step, smoke_reset, full_config)
+    standalone_jlink = (
+        custom_command is None
+        and backend == "jlink"
+        and _resolve_sibling_script("jlink", "jlink_exec.py") is None
+    )
+    temp_script: Path | None = None
+    try:
+        if standalone_jlink:
+            jlink = _config_section(full_config, "jlink")
+            interface = str(jlink.get("interface") or "SWD")
+            speed = str(jlink.get("speed") or "4000")
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".jlink", delete=False, encoding="utf-8", newline="\n"
+            ) as handle:
+                handle.write(f"si {interface}\nspeed {speed}\nconnect\nr\ng\nexit\n")
+                temp_script = Path(handle.name)
+        command = build_reset_command(
+            step, smoke_reset, workspace, full_config, jlink_script_path=temp_script
+        )
+        if command is None:
+            return "skipped"
+        result = run_process(command, cwd=workspace, timeout_sec=timeout_sec)
+    finally:
+        if temp_script is not None:
+            temp_script.unlink(missing_ok=True)
     if result.get("error"):
         if (result["error"] or {}).get("code") == "command_not_found":
             raise RunnerError(result["error"]["message"])
@@ -401,6 +588,11 @@ def _run_reset(step: dict, smoke_reset: dict, workspace: Path, full_config: dict
         if isinstance(payload, dict) and payload.get("status") == "error":
             message = (payload.get("error") or {}).get("message") or "复位命令返回错误"
             raise StepFailure(f"复位失败：{message}", {"command": command})
+    elif standalone_jlink:
+        combined = f"{result.get('stdout', '')}\n{result.get('stderr', '')}"
+        for pattern, message in _JLINK_ERROR_PATTERNS:
+            if re.search(pattern, combined, re.IGNORECASE):
+                raise StepFailure(f"复位失败：{message}", {"command": command})
     return "ok"
 
 

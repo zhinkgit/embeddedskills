@@ -25,6 +25,8 @@ from verify_plan import (  # noqa: E402
 )
 from verify_runners import (  # noqa: E402
     RunnerError,
+    SerialTransport,
+    _run_reset,
     build_reset_command,
     detect_unit_command,
     execute_smoke,
@@ -695,6 +697,121 @@ class SmokeDeadlineTests(unittest.TestCase):
             write_config(root, {"verify": {"plan": "custom/my-plan.json"}})
             scan = scan_workspace(root)
             self.assertEqual(Path(scan["plan"]).resolve(), custom.resolve())
+
+
+class SerialTransportBufferTests(unittest.TestCase):
+    class _ChunkSerial:
+        def __init__(self, chunks: list[bytes]):
+            self.chunks = list(chunks)
+            self.flushed = 0
+
+        @property
+        def in_waiting(self) -> int:
+            return len(self.chunks[0]) if self.chunks else 0
+
+        def read(self, size: int) -> bytes:
+            if not self.chunks:
+                return b""
+            return self.chunks.pop(0)
+
+        def reset_input_buffer(self) -> None:
+            self.flushed += 1
+            self.chunks.clear()
+
+        def close(self) -> None:
+            pass
+
+    def test_preserves_unread_bytes_across_expectations(self) -> None:
+        import re
+
+        transport = SerialTransport({"port": "COMX", "baudrate": 115200})
+        transport.ser = self._ChunkSerial([b"BOOT READY\r\nOK\r\nDONE\r\n"])
+        matched1, _, text1 = transport.read_until(re.compile("BOOT READY"), 1.0, "utf-8")
+        matched2, _, text2 = transport.read_until(re.compile("OK"), 1.0, "utf-8")
+        matched3, _, text3 = transport.read_until(re.compile("DONE"), 0.0, "utf-8")
+        self.assertEqual((matched1, text1), (True, "BOOT READY"))
+        self.assertEqual((matched2, text2), (True, "OK"))
+        self.assertEqual((matched3, text3), (True, "DONE"))
+
+    def test_preserves_trailing_bytes_with_split_utf8_and_encoding_switch(self) -> None:
+        import re
+
+        utf8_bytes = "中文".encode("utf-8")
+        latin1_bytes = "café".encode("latin-1")
+        transport = SerialTransport({"port": "COMX", "baudrate": 115200})
+        transport.ser = self._ChunkSerial([utf8_bytes[:2], utf8_bytes[2:] + b"\n" + latin1_bytes + b"\n"])
+        matched1, _, text1 = transport.read_until(re.compile("中文"), 1.0, "utf-8")
+        matched2, _, text2 = transport.read_until(re.compile("café"), 1.0, "latin-1")
+        self.assertEqual((matched1, text1), (True, "中文"))
+        self.assertEqual((matched2, text2), (True, "café"))
+
+    def test_flush_input_clears_buffered_unread_bytes(self) -> None:
+        import re
+
+        transport = SerialTransport({"port": "COMX", "baudrate": 115200})
+        transport.ser = self._ChunkSerial([b"FIRST\nSTALE\n"])
+        matched, _, _ = transport.read_until(re.compile("FIRST"), 1.0, "utf-8")
+        self.assertTrue(matched)
+        transport.flush_input()
+        matched_stale, _, _ = transport.read_until(re.compile("STALE"), 0.05, "utf-8")
+        self.assertFalse(matched_stale)
+
+
+class StandaloneResetTests(unittest.TestCase):
+    def test_openocd_falls_back_to_native_cli_without_sibling_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_openocd = str(root / "openocd.exe")
+            with mock.patch("verify_runners.ROOT_DIR", root), mock.patch(
+                "verify_runners.shutil.which", side_effect=lambda name: fake_openocd if "openocd" in name else None
+            ):
+                command = build_reset_command(
+                    {"backend": "openocd", "mode": "halt"},
+                    {},
+                    root,
+                    {"openocd": {"interface": "interface/cmsis-dap.cfg", "target": "target/stm32f4x.cfg"}},
+                )
+            self.assertEqual(command[0], fake_openocd)
+            self.assertIn("interface/cmsis-dap.cfg", command)
+            self.assertIn("target/stm32f4x.cfg", command)
+            self.assertIn("reset halt", command)
+
+    def test_jlink_falls_back_to_native_cli_and_cleans_temp_script(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_jlink = str(root / "JLink.exe")
+            captured: dict = {}
+
+            def fake_run(command, cwd, timeout_sec=None):
+                captured["command"] = command
+                script_path = Path(command[command.index("-CommandFile") + 1])
+                captured["script_path"] = script_path
+                captured["script_text"] = script_path.read_text(encoding="utf-8")
+                return {"exit_code": 0, "stdout": "O.K.", "stderr": "", "error": None}
+
+            with mock.patch("verify_runners.ROOT_DIR", root), mock.patch(
+                "verify_runners.shutil.which", side_effect=lambda name: fake_jlink if "JLink" in name else None
+            ), mock.patch("verify_runners.run_process", side_effect=fake_run):
+                status = _run_reset(
+                    {"backend": "jlink"},
+                    {},
+                    root,
+                    {"jlink": {"device": "STM32F407VG", "interface": "SWD", "speed": 4000}},
+                )
+            self.assertEqual(status, "ok")
+            self.assertEqual(captured["command"][0], fake_jlink)
+            self.assertIn("STM32F407VG", captured["command"])
+            self.assertIn("connect\nr\ng\nexit", captured["script_text"])
+            self.assertFalse(captured["script_path"].exists())
+
+    def test_standalone_jlink_missing_tool_raises_runner_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch("verify_runners.ROOT_DIR", root), mock.patch(
+                "verify_runners.load_local_config", return_value={}
+            ), mock.patch("verify_runners.shutil.which", return_value=None):
+                with self.assertRaises(RunnerError):
+                    build_reset_command({"backend": "jlink"}, {}, root, {"jlink": {"device": "STM32F407VG"}})
 
 
 if __name__ == "__main__":
