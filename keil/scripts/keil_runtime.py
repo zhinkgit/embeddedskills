@@ -231,18 +231,24 @@ def get_state_entry(state: dict | None, key: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def update_state_entry(category: str, record: dict, workspace: str | None = None) -> dict:
+def update_state_entries(records: dict, workspace: str | None = None) -> dict:
     ws = workspace_root(workspace)
-    with json_write_lock(workspace_root(workspace) / STATE_DIR_NAME / STATE_FILE_NAME):
+    with json_write_lock(ws / STATE_DIR_NAME / STATE_FILE_NAME):
         state = load_workspace_state(workspace)
-        state[category] = _serialize_state_value({**record, "timestamp": record.get("timestamp") or now_iso()}, ws)
+        state = state if isinstance(state, dict) else {}
+        state.update({key: _serialize_state_value(value, ws) for key, value in records.items()})
         file_path = save_workspace_state(state, workspace)
     return {
         "workspace": str(ws),
         "file": str(file_path),
-        "updated_keys": [category],
-        category: state[category],
+        "updated_keys": list(records),
+        **{key: state[key] for key in records},
     }
+
+
+def update_state_entry(category: str, record: dict, workspace: str | None = None) -> dict:
+    stamped = {**record, "timestamp": record.get("timestamp") or now_iso()}
+    return update_state_entries({category: stamped}, workspace)
 
 
 def _first_resolved(mapping: dict, keys: list[str]) -> tuple[Any, str | None]:
