@@ -133,7 +133,12 @@ The Skill's `description` field defines trigger keywords. The AI automatically r
 | "Check serial output" | `serial` |
 | "Step through debugging" | `openocd` or `jlink` |
 | "Look at registers" | `openocd` or `jlink` |
+| "Check coding standards" | `codecheck` |
+| "Plan standard checks and build/flash" | `workflow` |
 | "One-click compile, flash, and debug" | `workflow` |
+
+> [!TIP]
+> If the project already has `.clang-format` / `.clang-tidy`, ask AI to run `codecheck check` before building, or use read-only `workflow plan` to emit both the standard-check and build commands.
 
 <br>
 

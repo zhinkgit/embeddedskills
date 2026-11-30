@@ -34,27 +34,31 @@
 ```mermaid
 flowchart TD
     A["💬 需求沟通"] --> B["✍️ 代码生成与优化"]
-    B --> C["🔨 自动编译 keil build / gcc build"]
-    C -->|有错误| D["🤖 AI 读取编译错误"]
+    B --> C["📐 编码规范检查 codecheck check"]
+    C -->|不通过| D["🤖 AI 读取规范/编译错误"]
     D --> B
-    C -->|通过| E["⚡ 自动烧录 openocd flash / jlink flash / probe-rs flash"]
-    E --> F["🔬 自动调试验证"]
-    F -->|异常| G["🤖 AI 读取调试信息"]
-    G --> B
-    F -->|正常| H["✅ 提交最终代码"]
+    C -->|通过| E["🔨 自动编译 keil build / gcc build"]
+    E -->|有错误| D
+    E -->|通过| F["⚡ 自动烧录 openocd flash / jlink flash / probe-rs flash"]
+    F --> G["🔬 自动调试验证"]
+    G -->|异常| H["🤖 AI 读取调试信息"]
+    H --> B
+    G -->|正常| I["✅ 提交最终代码"]
 
     style A fill:#4CAF50,color:#fff
-    style H fill:#4CAF50,color:#fff
-    style C fill:#2196F3,color:#fff
+    style I fill:#4CAF50,color:#fff
+    style C fill:#9C27B0,color:#fff
     style E fill:#2196F3,color:#fff
-    style F fill:#FF9800,color:#fff
+    style F fill:#2196F3,color:#fff
+    style G fill:#FF9800,color:#fff
     style D fill:#f44336,color:#fff
-    style G fill:#f44336,color:#fff
+    style H fill:#f44336,color:#fff
 ```
 
 | 环节 | 传统 AI 辅助 | AI + embeddedskills |
 |------|------------|-------------------|
 | 代码编写 | AI 生成 | AI 生成 |
+| 编码规范 | **人工 review / 缺失** | ✅ AI 调用 clang-format / clang-tidy |
 | 编译构建 | **人工操作** | ✅ AI 调用 Keil / GCC |
 | 烧录下载 | **人工操作** | ✅ AI 调用 J-Link / OpenOCD |
 | 调试验证 | **人工操作** | ✅ AI 断点 / 寄存器 / 内存 |
@@ -102,6 +106,7 @@ npx skills add https://github.com/zhinkgit/embeddedskills -g -y
 | 🔨 构建 | **keil** | Keil MDK 工程扫描、Target 枚举、编译、重建、清理 | `scan` `targets` `build` `rebuild` `clean` `flash` |
 | 🔨 构建 | **gcc** | CMake 型 GCC 工程配置、编译、大小分析 | `scan` `presets` `configure` `build` `rebuild` `size` |
 | 🔨 构建 | **eide** | EIDE 工程扫描、配置枚举、构建和大小分析 | `scan` `configs` `build` `rebuild` `clean` `size` |
+| 📐 规范 | **codecheck** | 编码规范检查：格式、命名、MISRA/CERT 静态分析、内置规则库 | `scan` `format` `tidy` `check` `rules` |
 | 🔬 调试 | **jlink** | 烧录、读写内存/寄存器、RTT/SWO、GDB 调试 | `flash` `read-mem` `write-mem` `regs` `rtt` `swo` + GDB |
 | 🔬 调试 | **openocd** | 烧录、擦除、GDB/Telnet、Semihosting/ITM | `flash` `erase` `reset` `gdb-server` `semihosting` `itm` |
 | 🔬 调试 | **probe-rs** | 探针发现、烧录、复位、内存读写、GDB 调试、RTT | `list` `info` `flash` `erase` `reset` `read-mem` `write-mem` `gdb` `rtt` |
@@ -155,7 +160,7 @@ git clone https://github.com/zhinkgit/embeddedskills .claude/skills/embeddedskil
 <details>
 <summary><b>① 封装命令行工具</b></summary>
 
-每个 Skill 是一组 Python 脚本，将底层工具（UV4.exe、cmake、JLink.exe、openocd、probe-rs、tshark 等）的命令行参数和交互流程转化为结构化子命令，AI 可以像调用函数一样调用这些工具。
+每个 Skill 是一组 Python 脚本，将底层工具（UV4.exe、cmake、JLink.exe、openocd、probe-rs、tshark、clang-format、clang-tidy 等）的命令行参数和交互流程转化为结构化子命令，AI 可以像调用函数一样调用这些工具。
 
 </details>
 
@@ -223,6 +228,7 @@ workspace/
 | can | python-can · cantools · pyserial · USB-CAN 驱动 |
 | net | Wireshark (tshark) · Npcap |
 | terminal | pyserial（串口后端）· OpenSSH 客户端（SSH 后端） |
+| codecheck | clang-format · clang-tidy（可选 cppcheck / PC-Lint） |
 
 > 除 CAN、串口和 terminal 的串口后端外，所有 Skill 均基于 Python 标准库实现，无需额外安装 Python 依赖。
 
@@ -239,6 +245,7 @@ workspace/
 |---|:---:|
 | keil | ✅ 已完成测试 |
 | gcc | ✅ 已完成测试 |
+| codecheck | ✅ 已完成测试 |
 | platformio | 🔧 待支持 |
 | jlink | ✅ 已完成测试 |
 | openocd | ✅ 已完成测试 |

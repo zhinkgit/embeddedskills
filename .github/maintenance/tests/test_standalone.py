@@ -19,6 +19,7 @@ from package_release import build_archives
 ROOT = Path(__file__).resolve().parents[3]
 ENTRYPOINTS = {
     "can": ("can_decode.py", ["--json"]),
+    "codecheck": ("codecheck.py", ["check", "--workspace", "missing", "--json"]),
     "eide": ("eide_build.py", ["build", "--builder-exe", "skill-test-missing", "--json"]),
     "gcc": ("gcc_size.py", ["analyze", "--elf", "missing.elf", "--json"]),
     "jlink": ("jlink_exec.py", ["flash", "--json"]),
