@@ -71,14 +71,32 @@ class FormatTests(unittest.TestCase):
 
         def fake_run(command, timeout):
             target = Path(command[-1])
-            return codecheck_tools.subprocess.CompletedProcess(command, 1 if target == bad else 0, "", "")
+            if target == bad:
+                stderr = f"{target}:3:7: error: code should be clang-formatted [-Wclang-format-violations]\n"
+                return codecheck_tools.subprocess.CompletedProcess(command, 1, "", stderr)
+            return codecheck_tools.subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch.object(codecheck_tools, "run_process", side_effect=fake_run):
             findings, notes = codecheck_tools.format_findings([good, bad], "clang-format", "", workspace, 10)
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["rule"], "clang-format")
         self.assertEqual(findings[0]["file"], "bad.c")
+        self.assertEqual((findings[0]["line"], findings[0]["column"]), (3, 7))
         self.assertEqual(notes, [])
+
+    def test_format_config_error_fails_closed(self):
+        workspace = Path(tempfile.mkdtemp())
+        src = workspace / "a.c"
+        src.write_text("int a;\n", encoding="utf-8")
+
+        def fake_run(command, timeout):
+            return codecheck_tools.subprocess.CompletedProcess(
+                command, 1, "", "YAML:1:1: error: unknown key 'BadOption'\nError reading .clang-format"
+            )
+
+        with mock.patch.object(codecheck_tools, "run_process", side_effect=fake_run):
+            with self.assertRaises(codecheck_tools.ToolRunError):
+                codecheck_tools.format_findings([src], "clang-format", "", workspace, 10)
 
 
 class ToolFailureTests(unittest.TestCase):
@@ -351,15 +369,21 @@ class DiscoveryTests(unittest.TestCase):
         workspace = Path(tempfile.mkdtemp())
         (workspace / "APP").mkdir()
         (workspace / "LIB").mkdir()
+        (workspace / "CMSIS").mkdir()
+        (workspace / "portable").mkdir()
+        (workspace / "VENDOR").mkdir()
         (workspace / "build").mkdir()
         (workspace / "APP" / "app.c").write_text("int a;\n", encoding="utf-8")
         (workspace / "APP" / "app.h").write_text("#pragma once\n", encoding="utf-8")
         (workspace / "LIB" / "lib.c").write_text("int b;\n", encoding="utf-8")
+        (workspace / "CMSIS" / "core.h").write_text("#pragma once\n", encoding="utf-8")
+        (workspace / "portable" / "port.c").write_text("int p;\n", encoding="utf-8")
+        (workspace / "VENDOR" / "v.c").write_text("int v;\n", encoding="utf-8")
         (workspace / "build" / "out.c").write_text("int c;\n", encoding="utf-8")
         (workspace / "README.md").write_text("x\n", encoding="utf-8")
 
         files, notes = codecheck_tools.discover_sources(
-            workspace, source_roots=["."], exclude_names=["LIB"], exclude_paths=["build"]
+            workspace, source_roots=["."], exclude_names=["VENDOR"], exclude_paths=["build"]
         )
         self.assertEqual(sorted(path.name for path in files), ["app.c", "app.h"])
         self.assertEqual(notes, [])

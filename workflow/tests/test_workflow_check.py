@@ -46,7 +46,10 @@ class WorkflowCheckTests(unittest.TestCase):
 
     def test_plan_emits_read_only_codecheck_command(self):
         with mock.patch.object(workflow.shutil, "which", return_value=sys.executable):
-            step = self.check_step(self.run_workflow("plan"))
+            payload = self.run_workflow("plan")
+        stages = [item["stage"] for item in payload["details"]["steps"]]
+        self.assertLess(stages.index("check"), stages.index("build"))
+        step = self.check_step(payload)
         self.assertEqual(step["status"], "ready")
         self.assertEqual(step["action"], "check")
         self.assertEqual(step["fail_on"], "warning")

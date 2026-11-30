@@ -13,7 +13,7 @@ python <skill-dir>/scripts/workflow.py plan --workspace . --json
 python <skill-dir>/scripts/workflow.py diagnose --workspace . --json
 ```
 
-- `plan` 按构建、烧录、调试、观测和编码规范检查列出步骤，输出可用的参数数组和工作目录，或列出候选与前置条件。
+- `plan` 按编码规范检查、构建、烧录、调试、观测列出步骤，输出可用的参数数组和工作目录，或列出候选与前置条件。
 - `diagnose` 检查工程文件、产物、工具路径和 codecheck 就绪状态，返回问题及建议。
 
 两条命令只读。支持 `--project`、`--build-profile`、`--firmware`、`--elf`、各阶段的 `--*-backend`，以及 `--check-action {check,format,tidy,scan}`、`--check-fail-on {none,warning,error}`。工程默认值用工作区 `.embeddedskills/config.json` 的 `workflow` 段与顶层 `codecheck` 段，本机工具路径用 Skill 自己的 `config.json`。输出是 UTF-8 JSON，基本字段为 `status`、`action`、`summary` 和 `details`。

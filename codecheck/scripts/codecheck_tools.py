@@ -28,10 +28,17 @@ DEFAULT_EXCLUDES = {
     "Listings",
     "Objects",
     "Output",
+    "LIB",
+    "CMSIS",
+    "portable",
 }
 SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2}
 VALID_FAIL_ON = ("none", "warning", "error")
 TIDY_MAX_COMMAND_CHARS = 16000
+FORMAT_VIOLATION_LINE = re.compile(
+    r"^(?P<file>(?:[A-Za-z]:)?[^:]+):(?P<line>\d+):(?P<col>\d+): "
+    r"(?P<severity>error|warning): (?P<message>.*)$"
+)
 TIDY_LINE = re.compile(
     r"^(?P<file>(?:[A-Za-z]:)?[^:]+):(?P<line>\d+):(?P<col>\d+): "
     r"(?P<severity>error|warning|note|remark): (?P<message>.*?)(?: \[(?P<rule>[^\]]+)\])?$"
@@ -147,6 +154,39 @@ def discover_sources(
     return files, notes
 
 
+def parse_format_output(text: str, default_path: Path, workspace: Path) -> list[dict]:
+    """解析 clang-format --dry-run --Werror 的格式违规诊断，保留原始 file:line:column。"""
+    findings: list[dict] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = FORMAT_VIOLATION_LINE.match(line)
+        if not match:
+            continue
+        message = match.group("message").strip()
+        if "-wclang-format-violations" not in message.lower() and "code should be clang-formatted" not in message.lower():
+            continue
+        file_value = match.group("file")
+        path = Path(file_value)
+        resolved = path if path.is_absolute() else (workspace / path)
+        if not resolved.exists() and default_path.exists():
+            resolved = default_path
+        findings.append(
+            {
+                "file": workspace_relative(resolved, workspace),
+                "line": int(match.group("line")),
+                "column": int(match.group("col")),
+                "severity": "warning",
+                "category": "format",
+                "rule": "clang-format",
+                "message": message,
+                "tool": "clang-format",
+            }
+        )
+    return findings
+
+
 def format_findings(
     files: list[Path],
     clang_format: str,
@@ -154,7 +194,7 @@ def format_findings(
     workspace: Path,
     timeout: int,
 ) -> tuple[list[dict], list[str]]:
-    """逐个文件执行 clang-format --dry-run --Werror，不符合即为一条 finding。"""
+    """逐个文件执行 clang-format --dry-run --Werror；格式违规记为 finding，配置/工具错误按失败中止。"""
     findings: list[dict] = []
     notes: list[str] = []
     style_arg = f"--style=file:{style_file}" if style_file else "--style=file"
@@ -168,20 +208,29 @@ def format_findings(
             raise ToolRunError("clang-format", f"clang-format 无法执行：{exc}") from exc
         if process.returncode == 0:
             continue
-        output = (process.stderr or process.stdout or "").strip().splitlines()
-        detail = output[0] if output else "文件不符合格式配置"
-        findings.append(
-            {
-                "file": workspace_relative(path, workspace),
-                "line": 1,
-                "column": 1,
-                "severity": "warning",
-                "category": "format",
-                "rule": "clang-format",
-                "message": detail,
-                "tool": "clang-format",
-            }
-        )
+        combined = "\n".join(part for part in (process.stderr, process.stdout) if part).strip()
+        parsed = parse_format_output(combined, path, workspace)
+        if parsed:
+            findings.extend(parsed)
+            continue
+        lowered = combined.lower()
+        if "-wclang-format-violations" in lowered or "code should be clang-formatted" in lowered:
+            detail = combined.splitlines()[0] if combined else "文件不符合格式配置"
+            findings.append(
+                {
+                    "file": workspace_relative(path, workspace),
+                    "line": 1,
+                    "column": 1,
+                    "severity": "warning",
+                    "category": "format",
+                    "rule": "clang-format",
+                    "message": detail,
+                    "tool": "clang-format",
+                }
+            )
+            continue
+        detail = combined.splitlines()[0] if combined else f"exit {process.returncode}"
+        raise ToolRunError("clang-format", f"clang-format 执行失败（{path.name}）：{detail}")
     return findings, notes
 
 

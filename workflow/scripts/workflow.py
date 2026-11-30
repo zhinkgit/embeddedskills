@@ -305,6 +305,16 @@ def codecheck_script() -> Path:
     return Path(__file__).resolve().parents[2] / "codecheck" / "scripts" / "codecheck.py"
 
 
+def _resolve_codecheck_script(tools: dict) -> Path:
+    override = tools.get("codecheck") or os.environ.get("EMBEDDEDSKILLS_CODECHECK_SCRIPT")
+    if override:
+        candidate = Path(str(override)).expanduser()
+        if candidate.is_dir():
+            candidate = candidate / "scripts" / "codecheck.py"
+        return candidate.resolve()
+    return codecheck_script()
+
+
 def _resolve_check_tool(
     tools: dict,
     codecheck_local: dict,
@@ -351,7 +361,7 @@ def plan_check(args, workspace: Path, workflow_config: dict, codecheck_config: d
     if fail_on not in CHECK_FAIL_ON:
         step.need(f"check_fail_on 必须为 {'、'.join(CHECK_FAIL_ON)}")
         return step.payload()
-    script = codecheck_script()
+    script = _resolve_codecheck_script(tools)
     if not step.file(script, "codecheck 脚本"):
         return step.payload()
     codecheck_local = read_object(script.parents[1] / "config.json")
@@ -429,9 +439,11 @@ def main(argv=None) -> int:
         codecheck_config = section(raw_config, "codecheck")
         tools = section(read_object(Path(__file__).resolve().parents[1] / "config.json"), "tools")
         projects, artifacts = discover(args.workspace)
-        steps = [plan_build(args, config, tools, projects)]
+        steps = [
+            plan_check(args, args.workspace, config, codecheck_config, tools),
+            plan_build(args, config, tools, projects),
+        ]
         steps.extend(plan_probe(stage, args, config, tools, artifacts) for stage in STAGES[1:])
-        steps.append(plan_check(args, args.workspace, config, codecheck_config, tools))
         details = {"workspace": str(args.workspace),
                    "projects": {name: list(map(str, paths)) for name, paths in projects.items()},
                    "artifacts": list(map(str, artifacts))}
