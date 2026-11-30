@@ -291,10 +291,21 @@ class RunnerTests(unittest.TestCase):
             root = Path(directory)
             (root / "build").mkdir()
             (root / "build" / "CTestTestfile.cmake").write_text("", encoding="utf-8")
-            command, framework = detect_unit_command(root, root / "junit.xml")
+            with mock.patch("verify_runners._ctest_supports_junit", return_value=True):
+                command, framework = detect_unit_command(root, root / "junit.xml")
             self.assertEqual(framework, "ctest")
             self.assertEqual(command[0], "ctest")
             self.assertIn("--output-junit", command)
+
+    def test_detect_unit_command_ctest_falls_back_without_junit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "build").mkdir()
+            (root / "build" / "CTestTestfile.cmake").write_text("", encoding="utf-8")
+            with mock.patch("verify_runners._ctest_supports_junit", return_value=False):
+                command, framework = detect_unit_command(root, root / "junit.xml")
+            self.assertEqual(framework, "ctest")
+            self.assertNotIn("--output-junit", command)
 
     def test_detect_unit_command_pytest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -445,6 +456,18 @@ class SmokeTests(unittest.TestCase):
             result = execute_smoke(plan, directory, dry_run=True)
             self.assertTrue(result["dry_run"])
             self.assertEqual(len(result["cases"]), 1)
+
+    def test_smoke_dry_run_validates_port_and_reset_prerequisites(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            no_port_plan = {
+                "name": "smoke",
+                "smoke": {"cases": [{"name": "boot", "steps": [{"sleep": {"ms": 1}}]}]},
+            }
+            with self.assertRaises(RunnerError):
+                execute_smoke(no_port_plan, directory, dry_run=True)
+            bad_reset_plan = smoke_plan([{"name": "boot", "steps": [{"reset": {}}]}])
+            with self.assertRaises(RunnerError):
+                execute_smoke(bad_reset_plan, directory, dry_run=True)
 
     def test_smoke_reset_none_is_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

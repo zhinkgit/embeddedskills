@@ -128,15 +128,34 @@ def parse_junit_xml(path: str | Path) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _ctest_supports_junit() -> bool:
+    """探测本机 ctest 是否支持 --output-junit（CMake 3.21+）；未安装时按新版构造。"""
+    exe = shutil.which("ctest")
+    if not exe:
+        return True
+    result = run_process([exe, "--help"], cwd=Path.cwd(), timeout_sec=10)
+    if result.get("error") or result.get("exit_code") != 0:
+        return True
+    combined = f"{result.get('stdout', '')}\n{result.get('stderr', '')}"
+    return "--output-junit" in combined
+
+
+def _build_ctest_command(test_dir: Path, junit: str) -> list[str]:
+    command = ["ctest", "--test-dir", str(test_dir), "--output-on-failure"]
+    if _ctest_supports_junit():
+        command.extend(["--output-junit", junit])
+    return command
+
+
 def detect_unit_command(workspace: str | Path, junit_path: str | Path) -> tuple[list[str], str]:
     """自动探测 host 单测命令，返回 (command, framework)。"""
     root = Path(workspace)
     junit = str(Path(junit_path))
     build_dir = root / "build"
     if (build_dir / "CTestTestfile.cmake").is_file():
-        return ["ctest", "--test-dir", str(build_dir), "--output-on-failure", "--output-junit", junit], "ctest"
+        return _build_ctest_command(build_dir, junit), "ctest"
     if (root / "CTestTestfile.cmake").is_file():
-        return ["ctest", "--test-dir", str(root), "--output-on-failure", "--output-junit", junit], "ctest"
+        return _build_ctest_command(root, junit), "ctest"
     pytest_markers = ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
     if any((root / marker).is_file() for marker in pytest_markers) and (root / "tests").is_dir():
         return [sys.executable, "-m", "pytest", "-q", "--junitxml", junit], "pytest"
@@ -680,26 +699,29 @@ def execute_smoke(
         if not cases:
             raise RunnerError(f"未找到用例：{only_case}")
 
+    if is_missing(settings.get("port")):
+        raise RunnerError("未配置串口：请在 smoke.serial.port、.embeddedskills/config.json 的 verify.serial / serial.port 中指定")
+
     if dry_run:
+        dry_cases = []
+        for case in cases:
+            dry_steps = []
+            for step in case.get("steps") or []:
+                step_type = next(iter(step))
+                payload = step[step_type] or {}
+                item: dict[str, Any] = {"type": step_type, "detail": _step_label(step_type, payload)}
+                if step_type == "reset":
+                    resolved_reset = build_reset_command(payload, smoke_reset, root, full_config)
+                    item["command"] = resolved_reset
+                dry_steps.append(item)
+            dry_cases.append({"name": case.get("name", ""), "steps": dry_steps})
         return {
             "passed": None,
             "dry_run": True,
             "serial": settings,
             "parameter_sources": sources,
-            "cases": [
-                {
-                    "name": case.get("name", ""),
-                    "steps": [
-                        {"type": next(iter(step)), "detail": _step_label(next(iter(step)), step[next(iter(step))] or {})}
-                        for step in case.get("steps") or []
-                    ],
-                }
-                for case in cases
-            ],
+            "cases": dry_cases,
         }
-
-    if is_missing(settings.get("port")):
-        raise RunnerError("未配置串口：请在 smoke.serial.port、.embeddedskills/config.json 的 verify.serial / serial.port 中指定")
 
     factory = transport_factory or SerialTransport
     transport = factory(settings)

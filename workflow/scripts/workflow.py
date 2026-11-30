@@ -303,14 +303,24 @@ def verify_script() -> Path:
     return Path(__file__).resolve().parents[2] / "verify" / "scripts" / "verify.py"
 
 
-def plan_verify(args, workspace: Path, params: dict) -> dict:
+def _resolve_verify_script(tools: dict) -> Path:
+    override = tools.get("verify") or os.environ.get("EMBEDDEDSKILLS_VERIFY_SCRIPT")
+    if override:
+        candidate = Path(str(override)).expanduser()
+        if candidate.is_dir():
+            candidate = candidate / "scripts" / "verify.py"
+        return candidate.resolve()
+    return verify_script()
+
+
+def plan_verify(args, workspace: Path, params: dict, tools: dict | None = None) -> dict:
     step = Step("verify", workspace, "verify", [])
     action = args.verify_action or params.get("action") or "run"
     if action not in ("run", "unit", "smoke"):
         step.need("verify.action 必须为 run、unit 或 smoke")
         return step.payload()
-    script = verify_script()
-    if not step.file(script, "verify 脚本"):
+    script = _resolve_verify_script(tools or {})
+    if not step.file(script, "verify 脚本（可在 workflow/config.json 的 tools.verify 或环境变量 EMBEDDEDSKILLS_VERIFY_SCRIPT 中指定）"):
         return step.payload()
     value = args.verify_plan or params.get("plan")
     plan_path = under(workspace, value) if value else None
@@ -383,7 +393,7 @@ def main(argv=None) -> int:
         projects, artifacts = discover(args.workspace)
         steps = [plan_build(args, config, tools, projects)]
         steps.extend(plan_probe(stage, args, config, tools, artifacts) for stage in STAGES[1:])
-        steps.append(plan_verify(args, args.workspace, verify_config))
+        steps.append(plan_verify(args, args.workspace, verify_config, tools))
         details = {"workspace": str(args.workspace),
                    "projects": {name: list(map(str, paths)) for name, paths in projects.items()},
                    "artifacts": list(map(str, artifacts))}

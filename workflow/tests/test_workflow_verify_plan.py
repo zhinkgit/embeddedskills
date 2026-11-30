@@ -92,6 +92,19 @@ class WorkflowVerifyTests(unittest.TestCase):
         self.assertEqual(step["status"], "blocked")
         self.assertTrue(any("verify 脚本" in item for item in step["requires"]))
 
+    def test_tools_verify_override_resolves_standalone_verify_script(self):
+        self.write_json(self.plan_dir / "plan.json", {"unit": {"command": ["python"]}})
+        custom_verify = self.workspace / "standalone_verify" / "scripts" / "verify.py"
+        custom_verify.parent.mkdir(parents=True)
+        custom_verify.write_text("# fake\n", encoding="utf-8")
+        missing = self.workspace / "missing-verify.py"
+        with mock.patch.object(workflow, "verify_script", return_value=missing), mock.patch.dict(
+            workflow.os.environ, {"EMBEDDEDSKILLS_VERIFY_SCRIPT": str(custom_verify)}
+        ):
+            step = self.verify_step(self.run_workflow("plan"))
+        self.assertEqual(step["status"], "ready")
+        self.assertEqual(step["commands"][0]["argv"][1], str(custom_verify.resolve()))
+
     def test_diagnose_includes_verify_issue(self):
         payload = self.run_workflow("diagnose")
         issues = {issue["stage"] for issue in payload["details"]["issues"]}
