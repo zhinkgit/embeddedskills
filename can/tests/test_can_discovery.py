@@ -18,6 +18,7 @@ class CanDiscoveryTests(unittest.TestCase):
         self.stack.enter_context(patch.dict(sys.modules, {"can": types.ModuleType("can")}))
         self.usb = self.stack.enter_context(patch.object(can_runtime, "scan_usb_can_devices", return_value=[]))
         self.socketcan = self.stack.enter_context(patch.object(can_runtime, "scan_socketcan", return_value=[]))
+        self.cansub = self.stack.enter_context(patch.object(can_runtime, "scan_cansub", return_value=[]))
         self.stack.enter_context(patch.object(can_runtime, "check_interface_available", return_value=True))
 
     def test_registered_backends_are_not_detected_devices(self):
@@ -59,6 +60,12 @@ class CanDiscoveryTests(unittest.TestCase):
         interfaces, error = can_runtime.scan_can_interfaces()
         self.assertIsNone(error)
         self.assertEqual([item["channel"] for item in interfaces], ["PCAN_USBBUS1", "can0"])
+
+    def test_cansub_devices_are_preserved_as_candidates(self):
+        self.cansub.return_value = [{"interface": "cansub", "channel": "aabbccdd-usb.local@1", "status": "detected"}]
+        interfaces, error = can_runtime.scan_can_interfaces()
+        self.assertIsNone(error)
+        self.assertEqual([(item["interface"], item["channel"]) for item in interfaces], [("cansub", "aabbccdd-usb.local@1")])
 
 
 if __name__ == "__main__":
