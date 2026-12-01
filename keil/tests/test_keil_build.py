@@ -41,7 +41,7 @@ class KeilBuildTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.workspace = Path(temp.name)
+        self.workspace = Path(temp.name).resolve()
         self.uv4 = self.workspace / "UV4.exe"
         self.uv4.touch()
         self.project = self.workspace / "demo.uvprojx"
