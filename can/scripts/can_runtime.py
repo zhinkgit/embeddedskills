@@ -360,7 +360,7 @@ def scan_cansub() -> list[dict]:
     return [{"interface": "cansub", "channel": str(c["channel"]), "status": "detected"} for c in configs]
 
 
-def scan_can_interfaces() -> tuple[list[dict], str | None]:
+def scan_can_interfaces(*, include_cansub: bool = True) -> tuple[list[dict], str | None]:
     """扫描所有可用 CAN 接口"""
     try:
         import can  # noqa: F401
@@ -392,15 +392,16 @@ def scan_can_interfaces() -> tuple[list[dict], str | None]:
         })
 
     # 3. 扫描 CSS Electronics CANsub（mDNS）
-    for iface in scan_cansub():
-        results.append({
-            "interface": iface["interface"],
-            "channel": iface["channel"],
-            "device": "CSS Electronics CANsub",
-            "vid": "",
-            "pid": "",
-            "status": iface["status"],
-        })
+    if include_cansub:
+        for iface in scan_cansub():
+            results.append({
+                "interface": iface["interface"],
+                "channel": iface["channel"],
+                "device": "CSS Electronics CANsub",
+                "vid": "",
+                "pid": "",
+                "status": iface["status"],
+            })
 
     return results, None
 
@@ -411,6 +412,8 @@ def get_can_config(
     cli_bitrate: int | None = None,
     cli_data_bitrate: int | None = None,
     workspace: str | None = None,
+    *,
+    require_explicit_cansub_channel: bool = False,
 ) -> tuple[dict, dict]:
     """
     获取 CAN 配置，按优先级解析参数。
@@ -437,6 +440,11 @@ def get_can_config(
     )
     sources["channel"] = src or "unknown"
 
+    if interface == "cansub" and (is_missing(channel) or (
+        require_explicit_cansub_channel and is_missing(cli_channel)
+    )):
+        return None, {"error": "请先运行 scan 确认 CANsub 通道，再通过 --channel 明确指定目标"}
+
     bitrate, src = resolve_param(
         "bitrate", cli_bitrate,
         project_config=proj_cfg, project_keys=["bitrate"],
@@ -455,9 +463,14 @@ def get_can_config(
 
     # 如果没有指定 interface/channel，尝试扫描
     if is_missing(interface) or is_missing(channel):
-        interfaces, err = scan_can_interfaces()
+        interfaces, err = scan_can_interfaces(include_cansub=False)
         if err:
             return None, {"error": err}
+        interfaces = [
+            candidate for candidate in interfaces
+            if (is_missing(interface) or candidate["interface"] == interface)
+            and (is_missing(channel) or candidate["channel"] == channel)
+        ]
         if len(interfaces) == 1:
             # 唯一候选，自动写入配置
             iface = interfaces[0]
@@ -476,7 +489,7 @@ def get_can_config(
                 "need_selection": True,
             }
         else:
-            return None, {"error": "未找到可用 CAN 接口"}
+            return None, {"error": "未找到匹配的 CAN 接口，请运行 scan 或指定 --interface 和 --channel"}
 
     log_dir, src = resolve_param(
         "log_dir", None,

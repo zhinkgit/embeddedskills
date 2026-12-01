@@ -62,6 +62,7 @@ def main():
         cli_channel=args.channel,
         cli_bitrate=args.bitrate,
         cli_data_bitrate=args.data_bitrate,
+        require_explicit_cansub_channel=True,
     )
 
     if config is None:
