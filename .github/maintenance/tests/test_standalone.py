@@ -19,6 +19,7 @@ from package_release import build_archives
 ROOT = Path(__file__).resolve().parents[3]
 ENTRYPOINTS = {
     "can": ("can_decode.py", ["--json"]),
+    "codecheck": ("codecheck.py", ["check", "--workspace", "missing", "--json"]),
     "eide": ("eide_build.py", ["build", "--builder-exe", "skill-test-missing", "--json"]),
     "gcc": ("gcc_size.py", ["analyze", "--elf", "missing.elf", "--json"]),
     "jlink": ("jlink_exec.py", ["flash", "--json"]),
@@ -188,13 +189,17 @@ with patch.object(transport, "serial_module", return_value=(serial, lister)):
         def call(action, *args):
             return self.json_cli("workflow", "workflow.py", action, "--json", *args)["details"]
 
-        ambiguous = call("plan")["steps"][0]
+        ambiguous = next(step for step in call("plan")["steps"] if step["stage"] == "build")
         self.assertEqual(set(ambiguous["candidates"]), {"gcc", "keil", "eide"})
         self.assertEqual(ambiguous["status"], "blocked")
         for backend, expected in (("gcc", [["--preset", "configure"], ["--build", "--preset", "debug"]]),
                                   ("keil", [["-b", str(projects / "board.uvprojx"), "-j0", "-t", "debug"]]),
                                   ("eide", [["build", "--params-file", str(params)]])):
-            step = call("plan", "--build-backend", backend, "--build-profile", "debug")["steps"][0]
+            step = next(
+                item
+                for item in call("plan", "--build-backend", backend, "--build-profile", "debug")["steps"]
+                if item["stage"] == "build"
+            )
             self.assertEqual(step["status"], "ready", step)
             self.assertEqual([command["argv"][1:] for command in step["commands"]], expected)
         self.assertTrue(call("diagnose")["issues"])

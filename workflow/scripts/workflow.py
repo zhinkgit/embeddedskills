@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 
 BUILD_BACKENDS = ("gcc", "keil", "eide")
 PROBE_BACKENDS = ("jlink", "openocd", "probe-rs")
+CHECK_ACTIONS = ("check", "format", "tidy", "scan")
+CHECK_FAIL_ON = ("none", "warning", "error")
 STAGES = ("build", "flash", "debug", "observe")
 ARTIFACT_SUFFIXES = {".elf", ".axf", ".hex", ".bin"}
 SKIP_DIRECTORIES = {".git", ".venv", ".embeddedskills", "node_modules", "__pycache__"}
@@ -299,6 +301,95 @@ def observe(step, args, config, params, tools, artifacts):
                      "-c", "init; reset halt; arm semihosting enable; resume")
 
 
+def codecheck_script() -> Path:
+    return Path(__file__).resolve().parents[2] / "codecheck" / "scripts" / "codecheck.py"
+
+
+def _resolve_codecheck_script(tools: dict) -> Path:
+    override = tools.get("codecheck") or os.environ.get("EMBEDDEDSKILLS_CODECHECK_SCRIPT")
+    if override:
+        candidate = Path(str(override)).expanduser()
+        if candidate.is_dir():
+            candidate = candidate / "scripts" / "codecheck.py"
+        return candidate.resolve()
+    return codecheck_script()
+
+
+def _resolve_check_tool(
+    tools: dict,
+    codecheck_local: dict,
+    tool_key: str,
+    local_key: str,
+    *defaults: str,
+) -> tuple[str | None, bool]:
+    override = tools.get(tool_key)
+    if override:
+        raw = str(override).strip()
+        path = Path(raw).expanduser()
+        if path.is_file():
+            return str(path.resolve()), True
+        found = shutil.which(raw)
+        return (found, True) if found else (None, True)
+    local_override = codecheck_local.get(local_key)
+    if local_override:
+        raw = str(local_override).strip()
+        path = Path(raw).expanduser()
+        if path.is_file():
+            return str(path.resolve()), False
+        found = shutil.which(raw)
+        if found:
+            return found, False
+    for name in defaults:
+        found = shutil.which(name)
+        if found:
+            return found, False
+    return None, False
+
+
+def plan_check(args, workspace: Path, workflow_config: dict, codecheck_config: dict, tools: dict) -> dict:
+    step = Step("check", workspace, "codecheck", [])
+    action = args.check_action or codecheck_config.get("action") or "check"
+    if action not in CHECK_ACTIONS:
+        step.need(f"codecheck.action 必须为 {'、'.join(CHECK_ACTIONS)}")
+        return step.payload()
+    fail_on = (
+        args.check_fail_on
+        or workflow_config.get("check_fail_on")
+        or codecheck_config.get("fail_on")
+        or "warning"
+    )
+    if fail_on not in CHECK_FAIL_ON:
+        step.need(f"check_fail_on 必须为 {'、'.join(CHECK_FAIL_ON)}")
+        return step.payload()
+    script = _resolve_codecheck_script(tools)
+    if not step.file(script, "codecheck 脚本"):
+        return step.payload()
+    codecheck_local = read_object(script.parents[1] / "config.json")
+    argv: list = [script, action, "--workspace", workspace, "--json"]
+    if action != "scan":
+        argv.extend(["--fail-on", fail_on])
+    if action in ("format", "check"):
+        fmt_exe, from_tools = _resolve_check_tool(
+            tools, codecheck_local, "clang_format", "clang_format_exe", "clang-format.exe", "clang-format"
+        )
+        if not fmt_exe:
+            step.need("需要可执行程序：clang-format（workflow.tools.clang_format 或 codecheck/config.json 的 clang_format_exe）")
+        elif from_tools:
+            argv.extend(["--clang-format-exe", fmt_exe])
+    if action in ("tidy", "check"):
+        tidy_exe, from_tools = _resolve_check_tool(
+            tools, codecheck_local, "clang_tidy", "clang_tidy_exe", "clang-tidy.exe", "clang-tidy"
+        )
+        if not tidy_exe:
+            step.need("需要可执行程序：clang-tidy（workflow.tools.clang_tidy 或 codecheck/config.json 的 clang_tidy_exe）")
+        elif from_tools:
+            argv.extend(["--clang-tidy-exe", tidy_exe])
+    step.data["action"] = action
+    step.data["fail_on"] = fail_on
+    step.command(sys.executable, *argv, cwd=workspace)
+    return step.payload()
+
+
 def plan_probe(stage, args, config, tools, artifacts) -> dict:
     available = [name for name in PROBE_BACKENDS if section(config, name)]
     selected = choose(getattr(args, f"{stage}_backend"), config.get(f"{stage}_backend"), available)
@@ -334,6 +425,8 @@ def main(argv=None) -> int:
     parser.add_argument("--build-backend", choices=(*BUILD_BACKENDS, "auto"))
     for stage in STAGES[1:]:
         parser.add_argument(f"--{stage}-backend", choices=(*PROBE_BACKENDS, "auto"))
+    parser.add_argument("--check-action", choices=CHECK_ACTIONS)
+    parser.add_argument("--check-fail-on", choices=CHECK_FAIL_ON)
     parser.add_argument("--json", action="store_true")
     try:
         args = parser.parse_args(argv)
@@ -341,10 +434,15 @@ def main(argv=None) -> int:
         args.workspace = args.workspace.resolve(strict=True)
         if not args.workspace.is_dir():
             raise ValueError("工作区应为目录")
-        config = section(read_object(args.workspace / ".embeddedskills" / "config.json"), "workflow")
+        raw_config = read_object(args.workspace / ".embeddedskills" / "config.json")
+        config = section(raw_config, "workflow")
+        codecheck_config = section(raw_config, "codecheck")
         tools = section(read_object(Path(__file__).resolve().parents[1] / "config.json"), "tools")
         projects, artifacts = discover(args.workspace)
-        steps = [plan_build(args, config, tools, projects)]
+        steps = [
+            plan_check(args, args.workspace, config, codecheck_config, tools),
+            plan_build(args, config, tools, projects),
+        ]
         steps.extend(plan_probe(stage, args, config, tools, artifacts) for stage in STAGES[1:])
         details = {"workspace": str(args.workspace),
                    "projects": {name: list(map(str, paths)) for name, paths in projects.items()},
