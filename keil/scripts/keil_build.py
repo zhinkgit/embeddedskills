@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from uuid import uuid4
 
 
 from keil_runtime import (  # noqa: E402
@@ -18,6 +20,7 @@ from keil_runtime import (  # noqa: E402
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
+    json_write_lock,
     load_json_file,
     load_local_config,
     load_project_config,
@@ -30,6 +33,7 @@ from keil_runtime import (  # noqa: E402
     parameter_context,
     resolve_param,
     save_project_config,
+    update_state_entries,
     update_state_entry,
     workspace_root,
     ArgumentParser,
@@ -73,32 +77,42 @@ GENERATED_OUTPUT_SUFFIXES = {
 }
 
 
-def parse_log(log_path: str) -> dict:
-    metrics = {"errors": 0, "warnings": 0, "flash_bytes": 0, "ram_bytes": 0}
-    if not os.path.isfile(log_path):
-        return metrics
+BUILD_SUMMARY = re.compile(
+    r'^\s*"([^"\r\n]+)"\s*-\s*(\d+)\s+Error\(s\)\s*,\s*(\d+)\s+Warning\(s\)\.?[^\S\r\n]*$',
+    re.MULTILINE | re.IGNORECASE,
+)
+TARGET_HEADING = re.compile(r"^(?:Rebuild|Build) target '(.+)'$", re.MULTILINE | re.IGNORECASE)
 
-    with open(log_path, "r", encoding="utf-8", errors="replace") as file_obj:
-        content = file_obj.read()
 
-    error_match = re.search(r"(\d+)\s+Error\(s\)\s*,\s*(\d+)\s+Warning\(s\)", content)
-    if error_match:
-        metrics["errors"] = int(error_match.group(1))
-        metrics["warnings"] = int(error_match.group(2))
-
+def parse_log(content: str) -> tuple[dict, list[re.Match]]:
+    summaries = list(BUILD_SUMMARY.finditer(content))
+    metrics = {
+        "errors": sum(int(item[2]) for item in summaries),
+        "warnings": sum(int(item[3]) for item in summaries),
+        "flash_bytes": 0,
+        "ram_bytes": 0,
+    }
     size_match = re.search(
         r"Program Size:\s+Code=(\d+)\s+RO-data=(\d+)\s+RW-data=(\d+)\s+ZI-data=(\d+)",
         content,
     )
     if size_match:
-        code_size = int(size_match.group(1))
-        ro_data = int(size_match.group(2))
-        rw_data = int(size_match.group(3))
-        zi_data = int(size_match.group(4))
+        code_size, ro_data, rw_data, zi_data = map(int, size_match.groups())
         metrics["flash_bytes"] = code_size + ro_data + rw_data
         metrics["ram_bytes"] = rw_data + zi_data
+    return metrics, summaries
 
-    return metrics
+
+def read_log(log_file: Path) -> str:
+    try:
+        data = log_file.read_bytes()
+    except OSError:
+        return ""
+    try:
+        content = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        content = data.decode("mbcs" if os.name == "nt" else "utf-8", errors="replace")
+    return content.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _resolve_path(base_dir: Path, raw_path: str) -> Path:
@@ -138,112 +152,121 @@ def _make_relative_to_workspace(workspace: Path, path: str) -> str:
 PROJECT_SUFFIXES = (".uvprojx", ".uvproj")
 
 
-def _collect_target_artifacts(project_path: Path, target: str) -> dict:
-    if project_path.suffix.lower() not in PROJECT_SUFFIXES:
-        return {}
+def _read_target(project: Path, target: str) -> tuple[str, ET.Element | None, str]:
+    data = project.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if project.suffix.lower() not in PROJECT_SUFFIXES:
+        return target, None, digest
+    choices = [
+        (item.findtext("TargetName", "").strip(), item)
+        for item in ET.fromstring(data).iter("Target")
+    ]
+    choices = [(name, item) for name, item in choices if name]
+    matches = [(name, item) for name, item in choices if not target or name == target]
+    if len(matches) != 1:
+        names = ", ".join(name for name, _ in choices)
+        raise ValueError(f"无法确定唯一 Keil Target：{target or '未指定'}。候选：{names or '无'}")
+    name, item = matches[0]
+    return name, item.find("TargetOption/TargetCommonOption"), digest
 
-    try:
-        root = ET.parse(str(project_path)).getroot()
-    except (ET.ParseError, OSError):
-        return {}
 
-    target_el = None
-    fallback_target = None
-    for item in root.iter("Target"):
-        name_el = item.find("TargetName")
-        if name_el is None or not name_el.text:
-            continue
-        if fallback_target is None:
-            fallback_target = item
-        if target and name_el.text.strip() == target:
-            target_el = item
-            break
-
-    if target_el is None:
-        target_el = fallback_target
-    if target_el is None:
-        return {}
-
-    common = target_el.find("TargetOption/TargetCommonOption")
-    if common is None:
-        return {}
-
-    output_dir = _resolve_path(project_path.parent, common.findtext("OutputDirectory", default=""))
-    output_name = common.findtext("OutputName", default="").strip() or project_path.stem
-
-    candidates = {
-        "axf_file": output_dir / f"{output_name}.axf",
-        "elf_file": output_dir / f"{output_name}.elf",
-        "hex_file": output_dir / f"{output_name}.hex",
-        "bin_file": output_dir / f"{output_name}.bin",
+def _output_paths(project: Path, common: ET.Element) -> tuple[Path, dict[str, Path]]:
+    directory = _resolve_path(project.parent, common.findtext("OutputDirectory", ""))
+    name = common.findtext("OutputName", project.stem).strip()
+    paths = {
+        "axf_file": directory / f"{name}.axf",
+        "elf_file": directory / f"{name}.elf",
+        "bin_file": directory / f"{name}.bin",
     }
+    if name:
+        paths["program"] = directory / name  # C51 can report an extensionless executable.
+    if common.findtext("CreateHexFile", "").strip() == "1":
+        paths["hex_file"] = directory / f"{name}.hex"
+    return directory, paths
 
-    details: dict[str, str] = {}
-    for key, file_path in candidates.items():
-        if file_path.exists():
-            details[key] = str(file_path.resolve())
 
-    if not details and output_dir.exists():
-        for suffix, key in (
-            (".axf", "axf_file"),
-            (".elf", "elf_file"),
-            (".hex", "hex_file"),
-            (".bin", "bin_file"),
-        ):
-            matches = sorted(output_dir.rglob(f"{output_name}*{suffix}"), key=lambda path: path.stat().st_mtime, reverse=True)
-            if matches:
-                details[key] = str(matches[0].resolve())
+def _fingerprint(path: Path) -> list | None:
+    try:
+        if not path.is_file():
+            return None
+        info = path.stat()
+        if not info.st_size:
+            return None
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        after = path.stat()
+        if (info.st_size, info.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+            return [info.st_size, info.st_mtime_ns, digest]
+    except OSError:
+        pass
+    return None
 
+
+def _is_noop(log: str, summary: re.Match, target: str) -> bool:
+    if not re.search(r"^Build target '" + re.escape(target) + r"'$", log, re.MULTILINE):
+        return False
+    remaining = log[:summary.start()] + log[summary.end():]
+    return all(
+        not line.strip() or line == f"Build target '{target}'"
+        or line.startswith(("*** Using Compiler ", "Build Time Elapsed:"))
+        for line in remaining.splitlines()
+    )
+
+
+def _collect_target_artifacts(
+    action: str, project: Path, target: str, common: ET.Element, log: str,
+    summary: re.Match, before: dict, previous: dict,
+) -> tuple[dict, dict, str]:
+    directory, paths = _output_paths(project, common)
+    reported = _resolve_path(project.parent, summary[1].replace("\\", "/")).resolve()
+    native = next(
+        (key for key in ("elf_file", "axf_file", "program") if key in paths and paths[key].resolve() == reported),
+        "",
+    )
+    if not native:
+        return {}, {}, ""
+    verified = {}
+    noop = action == "build" and _is_noop(log, summary, target)
+    hex_written = bool(re.search(
+        r"^FromELF:[^\S\r\n]+creating hex file\.\.\.[^\S\r\n]*$",
+        log, re.MULTILINE | re.IGNORECASE,
+    )) or any(
+        _resolve_path(project.parent, source.replace("\\", "/")).resolve() == reported
+        for source in re.findall(r'^creating hex file from "([^"\r\n]+)"\.\.\.', log, re.MULTILINE | re.IGNORECASE)
+    )
+    for key, path in paths.items():
+        current = _fingerprint(path)
+        if current is None:
+            continue
+        generated = current != before.get(key)
+        if key == native:
+            generated |= bool(re.search(r"^linking\.\.\.$", log, re.MULTILINE | re.IGNORECASE))
+        elif key == "hex_file":
+            generated |= hex_written
+        if generated or (noop and current == previous.get(key) == before.get(key)):
+            verified[key] = current
+
+    details = _verified_artifacts(directory, paths, verified)
+    return details, verified, native if native in verified else ""
+
+
+def _verified_artifacts(directory: Path, paths: dict, verified: dict) -> dict:
+    details = {key: str(paths[key].resolve()) for key in verified if key != "program"}
     debug_file = details.get("elf_file") or details.get("axf_file")
-    flash_file = details.get("hex_file") or details.get("bin_file") or debug_file
     if debug_file:
         details["debug_file"] = debug_file
+    flash_file = details.get("hex_file") or details.get("bin_file") or debug_file
     if flash_file:
         details["flash_file"] = flash_file
-    if output_dir.exists():
-        details["output_dir"] = str(output_dir.resolve())
+    if directory.is_dir():
+        details["output_dir"] = str(directory.resolve())
     return details
 
 
-def _target_common_option(project_path: Path, target: str) -> tuple[Path | None, str]:
-    if project_path.suffix.lower() not in PROJECT_SUFFIXES:
-        return None, ""
-
-    try:
-        root = ET.parse(str(project_path)).getroot()
-    except (ET.ParseError, OSError):
-        return None, ""
-
-    target_el = None
-    fallback_target = None
-    for item in root.iter("Target"):
-        name_el = item.find("TargetName")
-        if name_el is None or not name_el.text:
-            continue
-        if fallback_target is None:
-            fallback_target = item
-        if target and name_el.text.strip() == target:
-            target_el = item
-            break
-
-    if target_el is None:
-        target_el = fallback_target
-    if target_el is None:
-        return None, ""
-
-    common = target_el.find("TargetOption/TargetCommonOption")
-    if common is None:
-        return None, ""
-
-    output_dir = _resolve_path(project_path.parent, common.findtext("OutputDirectory", default=""))
-    output_name = common.findtext("OutputName", default="").strip() or project_path.stem
-    return output_dir if output_dir.exists() else None, output_name
-
-
-def _cleanup_generated_outputs(project_path: Path, target: str) -> dict:
-    output_dir, output_name = _target_common_option(project_path, target)
-    if output_dir is None:
+def _cleanup_generated_outputs(project: Path, common: ET.Element) -> dict:
+    output_dir, _ = _output_paths(project, common)
+    if not output_dir.is_dir():
         return {}
+    output_name = common.findtext("OutputName", project.stem).strip()
 
     removed: list[str] = []
     prefix = output_name.lower()
@@ -252,7 +275,9 @@ def _cleanup_generated_outputs(project_path: Path, target: str) -> dict:
             continue
         suffix = item.suffix.lower()
         name = item.name.lower()
-        should_remove = suffix in GENERATED_OUTPUT_SUFFIXES or name.startswith(prefix)
+        should_remove = suffix in GENERATED_OUTPUT_SUFFIXES or (
+            name.startswith(prefix) if prefix else name in GENERATED_OUTPUT_SUFFIXES
+        )
         if not should_remove:
             continue
         try:
@@ -289,13 +314,7 @@ def _next_actions(action: str, artifacts: dict) -> list[str]:
 
 
 def _extract_uv4_error(action: str, proc: subprocess.CompletedProcess[str], log_file: Path, errorlevel_desc: str) -> dict:
-    log_tail = ""
-    if log_file.exists():
-        try:
-            lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-            log_tail = "\n".join(lines[-40:])
-        except OSError:
-            log_tail = ""
+    log_tail = "\n".join(read_log(log_file).splitlines()[-40:])
 
     combined = "\n".join(part for part in (proc.stdout, proc.stderr, log_tail) if part).strip()
     if action == "flash":
@@ -320,7 +339,10 @@ def _extract_uv4_error(action: str, proc: subprocess.CompletedProcess[str], log_
     }
 
 
-def run_uv4(uv4_exe: str, action: str, project: str, target: str, log_dir: str, clean_first: bool = False) -> dict:
+def run_uv4(
+    uv4_exe: str, action: str, project: str, target: str, log_dir: str,
+    clean_first: bool, common: ET.Element | None, project_digest: str, previous: dict,
+) -> dict:
     project_path = Path(project).resolve()
     if not project_path.exists():
         return {
@@ -338,7 +360,13 @@ def run_uv4(uv4_exe: str, action: str, project: str, target: str, log_dir: str, 
 
     log_path = Path(log_dir).resolve()
     log_path.mkdir(parents=True, exist_ok=True)
-    log_file = log_path / f"{project_path.stem}-{target or 'default'}-{action}.log"
+    log_file = log_path / f"{project_path.stem}-{action}-{uuid4().hex}.log"
+    build = action in ("build", "rebuild")
+    before = {}
+    if build and common is not None:
+        _, paths = _output_paths(project_path, common)
+        before = {key: _fingerprint(path) for key, path in paths.items()}
+    details = {"project": str(project_path), "target": target, "log_file": str(log_file)}
 
     flag = ACTION_FLAG[action]
     if action == "rebuild" and clean_first:
@@ -363,56 +391,137 @@ def run_uv4(uv4_exe: str, action: str, project: str, target: str, log_dir: str, 
         return {
             "status": "error",
             "action": action,
+            "details": details,
             "error": {"code": "timeout", "message": f"UV4.exe 执行超时({UV4_TIMEOUT_SEC}s)"},
         }
     except Exception as exc:  # pragma: no cover - 兜底异常
         return {
             "status": "error",
             "action": action,
+            "details": details,
             "error": {"code": "exec_error", "message": str(exc)},
         }
 
-    if action == "clean":
-        cleanup_details = _cleanup_generated_outputs(project_path, target)
-    else:
-        cleanup_details = {}
+    content = read_log(log_file)
+    metrics, summaries = parse_log(content)
+    status, errorlevel_desc = ERRORLEVEL_MAP.get(proc.returncode, ("error", f"未知返回码: {proc.returncode}"))
+    details.update(errorlevel=proc.returncode, errorlevel_desc=errorlevel_desc)
+    result = {"status": status, "action": action, "metrics": metrics, "details": details}
+    if status == "error" or metrics["errors"]:
+        result.update(status="error", error=_extract_uv4_error(action, proc, log_file, errorlevel_desc))
+        return result
+    if action == "clean" and common is not None:
+        details.update(_cleanup_generated_outputs(project_path, common))
+    if not build:
+        return result
 
-    metrics = parse_log(str(log_file))
-    _, errorlevel_desc = ERRORLEVEL_MAP.get(proc.returncode, ("error", f"未知返回码: {proc.returncode}"))
-    status = "error" if proc.returncode >= 2 or metrics["errors"] > 0 else "ok"
-
-    details = {
-        "project": str(project_path),
-        "target": target,
-        "log_file": str(log_file.resolve()),
-        "errorlevel": proc.returncode,
-        "errorlevel_desc": errorlevel_desc,
-        **_collect_target_artifacts(project_path, target),
-        **cleanup_details,
-    }
-
-    result = {
-        "status": status,
-        "action": action,
-        "metrics": metrics,
-        "details": details,
-    }
-    if status == "error":
-        result["error"] = _extract_uv4_error(action, proc, log_file, errorlevel_desc)
-
+    headings = list(TARGET_HEADING.finditer(content))
+    valid_summary = bool(summaries) and len(headings) <= len(summaries)
+    if headings and summaries and headings[-1].start() > summaries[-1].start():
+        valid_summary = False
+    if common is not None:
+        valid_summary &= len(summaries) == 1 and (not headings or (len(headings) == 1 and headings[0][1] == target))
+    if not valid_summary or re.search(r"^Target not created\.", content, re.MULTILINE | re.IGNORECASE):
+        result.update(status="error", error={
+            "code": "build_log_unverified",
+            "message": "当前 UV4 日志缺少匹配的构建完成摘要，无法确认结果。",
+        })
+        return result
+    if common is not None and hashlib.sha256(project_path.read_bytes()).hexdigest() == project_digest:
+        artifacts, fingerprints, native = _collect_target_artifacts(
+            action, project_path, target, common, content, summaries[-1], before, previous,
+        )
+        details.update(artifacts)
+        result.update(fingerprints=fingerprints, native=native)
     return result
 
 
-def check_last_build_ok(log_dir: str, project: str, target: str) -> bool:
-    log_path = Path(log_dir).resolve()
-    stem = Path(project).stem
-    for action in ("build", "rebuild"):
-        log_file = log_path / f"{stem}-{target or 'default'}-{action}.log"
-        if log_file.exists():
-            metrics = parse_log(str(log_file))
-            if metrics["errors"] == 0:
-                return True
-    return False
+def check_last_build_ok(project: Path, common: ET.Element | None, digest: str, record: dict) -> bool:
+    if common is None or record.get("status") != "ok" or record.get("project_digest") != digest:
+        return False
+    fingerprints = get_state_entry(record, "fingerprints")
+    native = record.get("native")
+    if native not in ("axf_file", "elf_file", "program") or native not in fingerprints:
+        return False
+    _, paths = _output_paths(project, common)
+    return all(key in paths and fingerprint is not None and _fingerprint(paths[key]) == fingerprint
+               for key, fingerprint in fingerprints.items())
+
+
+def _run_attempt(uv4_exe, action, project, target, log_dir, clean_first, common, digest, workspace):
+    state = load_workspace_state(str(workspace))
+    attempts = get_state_entry(state, "build_attempts")
+    key = os.path.normcase(project)
+    records = get_state_entry(attempts, key)
+    previous = get_state_entry(records, target)
+    if action == "flash":
+        if not check_last_build_ok(Path(project), common, digest, previous):
+            return {
+                "status": "error", "action": action, "details": {"project": project, "target": target, "log_dir": log_dir},
+                "error": {"code": "build_not_clean", "message": "无法验证此工程和 Target 的最近构建。请先执行 build 或 rebuild。"},
+            }
+        result = run_uv4(uv4_exe, action, project, target, log_dir, clean_first, common, digest, {})
+        if result["status"] == "ok":
+            directory, paths = _output_paths(Path(project), common)
+            result["details"].update(_verified_artifacts(directory, paths, previous["fingerprints"]))
+            artifacts = _result_artifacts(result["details"])
+            _save_confirmed_config(workspace, project, target, log_dir)
+            result["state"] = update_state_entry(
+                "last_flash",
+                {"provider": "keil", "action": action, "project": project,
+                 "target": target, "artifacts": artifacts, **artifacts},
+                str(workspace),
+            )
+        return result
+
+    affects_project = action == "clean" or (action == "rebuild" and clean_first)
+    aggregate = Path(project).suffix.lower() == ".uvmpw"
+    if aggregate:
+        attempts.clear()
+    elif affects_project:
+        records.clear()
+    record = {"status": "pending", "action": action}
+    if not aggregate:
+        records[target] = record
+        attempts[key] = records
+    last_build = get_state_entry(state, "last_build")
+    hint_matches = os.path.normcase(_resolve_project_path(workspace, last_build.get("project"))) == key
+    if aggregate or (hint_matches and (affects_project or last_build.get("target") == target)):
+        last_build = {name: last_build[name] for name in ("provider", "project", "target", "log_dir") if name in last_build}
+    update_state_entries({"build_attempts": attempts, "last_build": last_build}, str(workspace))
+    reuse = {}
+    if previous.get("status") == "ok" and previous.get("project_digest") == digest:
+        reuse = get_state_entry(previous, "fingerprints")
+    result = run_uv4(uv4_exe, action, project, target, log_dir, clean_first, common, digest, reuse)
+    record.update(status=result["status"], project_digest=digest, fingerprints=result.get("fingerprints", {}),
+                  native=result.get("native", ""))
+    artifacts = _result_artifacts(result.get("details", {})) if result["status"] == "ok" else {}
+    if result["status"] == "ok":
+        _save_confirmed_config(workspace, project, target, log_dir)
+    if action in ("build", "rebuild") and result["status"] == "ok":
+        last_build = {
+            "provider": "keil", "action": action, "project": project, "target": target, "log_dir": log_dir,
+            "artifacts": artifacts, **artifacts, "timestamp": now_iso(),
+        }
+    state_info = update_state_entries({"build_attempts": attempts, "last_build": last_build}, str(workspace))
+    if action in ("build", "rebuild") and result["status"] == "ok":
+        state_info.pop("build_attempts")
+        state_info["updated_keys"] = ["last_build"]
+        result["state"] = state_info
+    return result
+
+
+def _save_confirmed_config(workspace: Path, project: str, target: str, log_dir: str) -> None:
+    save_project_config(str(workspace), {
+        "project": _make_relative_to_workspace(workspace, project),
+        "target": target,
+        "log_dir": _make_relative_to_workspace(workspace, log_dir),
+    })
+
+
+def _result_artifacts(details: dict) -> dict:
+    keys = ("axf_file", "elf_file", "hex_file", "bin_file", "flash_file", "debug_file", "output_dir", "log_file")
+    return build_artifacts(**{key: details.get(key) for key in keys})
 
 
 def main() -> None:
@@ -449,9 +558,7 @@ def main() -> None:
         )
         
         candidate = uv4_exe or "UV4"
-        uv4_exe = shutil.which(candidate)
-        if not uv4_exe:
-            raise ValueError(f"找不到 Keil 可执行文件：{candidate}")
+        uv4_exe = shutil.which(candidate) or candidate
         if not parameter_sources["uv4"]:
             parameter_sources["uv4"] = "path:UV4"
 
@@ -479,11 +586,17 @@ def main() -> None:
             args.target,
         )
         # 工程级配置（优先于 state）
-        if is_missing(target) and not is_missing(project_config.get("target")):
+        if (
+            is_missing(target) and not is_missing(project_config.get("target"))
+            and _resolve_project_path(workspace, project_config.get("project")) in ("", project)
+        ):
             target = project_config.get("target")
             parameter_sources["target"] = "project_config:target"
         # .embeddedskills/state/keil.json（最后 fallback）
-        if is_missing(target) and not is_missing(last_build.get("target")):
+        if (
+            is_missing(target) and not is_missing(last_build.get("target"))
+            and _resolve_project_path(workspace, last_build.get("project")) == project
+        ):
             target = last_build.get("target")
             parameter_sources["target"] = "state:target"
         
@@ -498,7 +611,8 @@ def main() -> None:
             parameter_sources["log_dir"] = "config:log_dir"
         else:
             parameter_sources["log_dir"] = "default"
-    except ValueError as exc:
+        target, common, digest = _read_target(Path(project), target or "")
+    except (ValueError, OSError, ET.ParseError) as exc:
         result = make_result(
             status="error",
             action=args.action,
@@ -509,7 +623,8 @@ def main() -> None:
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
             ),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": "project_not_found" if isinstance(exc, FileNotFoundError) else "missing_param",
+                   "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -518,37 +633,18 @@ def main() -> None:
             print(f"错误: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    if args.action == "flash" and not check_last_build_ok(log_dir, project, target or ""):
-        result = make_result(
-            status="error",
-            action="flash",
-            summary="最近构建不可用于 flash",
-            details={"project": project, "target": target, "log_dir": log_dir},
-            context=parameter_context(
-                provider="keil",
-                workspace=str(workspace),
-                parameter_sources=parameter_sources,
-            ),
-            error={
-                "code": "build_not_clean",
-                "message": "最近一次构建存在错误或无构建记录，禁止继续烧录。请先执行 build 并确认无错误。",
-            },
-            timing=make_timing(started_at, (time.time() - started_ts) * 1000),
-        )
-        if args.as_json:
-            output_json(result)
-        else:
-            print(f"错误: {result['error']['message']}", file=sys.stderr)
-        sys.exit(1)
-
-    raw_result = run_uv4(
-        uv4_exe=uv4_exe,
-        action=args.action,
-        project=project,
-        target=target or "",
-        log_dir=log_dir,
-        clean_first=args.clean_first,
-    )
+    try:
+        with json_write_lock(workspace / ".embeddedskills" / "state" / "keil-operation"):
+            # Re-read settings after taking the operation lock.
+            target, common, digest = _read_target(Path(project), target)
+            raw_result = _run_attempt(
+                uv4_exe, args.action, project, target, log_dir, args.clean_first, common, digest, workspace,
+            )
+    except (OSError, ValueError, ET.ParseError) as exc:
+        raw_result = {
+            "status": "error", "action": args.action, "details": {"project": project, "target": target},
+            "error": {"code": "keil_state_error", "message": str(exc)},
+        }
     elapsed_ms = (time.time() - started_ts) * 1000
 
     if raw_result["status"] == "error":
@@ -567,58 +663,9 @@ def main() -> None:
         )
     else:
         details = raw_result["details"]
-        artifacts = build_artifacts(
-            axf_file=details.get("axf_file"),
-            elf_file=details.get("elf_file"),
-            hex_file=details.get("hex_file"),
-            bin_file=details.get("bin_file"),
-            flash_file=details.get("flash_file"),
-            debug_file=details.get("debug_file"),
-            output_dir=details.get("output_dir"),
-            log_file=details.get("log_file"),
-        )
+        artifacts = _result_artifacts(details)
         summary = _build_summary(args.action, raw_result["status"], raw_result["metrics"])
-        state_info = None
-        if args.action in ("build", "rebuild") and raw_result["status"] == "ok":
-            state_info = update_state_entry(
-                "last_build",
-                {
-                    "provider": "keil",
-                    "action": args.action,
-                    "project": project,
-                    "target": target,
-                    "log_dir": log_dir,
-                    "artifacts": artifacts,
-                    **artifacts,
-                },
-                str(workspace),
-            )
-        elif args.action == "flash" and raw_result["status"] == "ok":
-            state_info = update_state_entry(
-                "last_flash",
-                {
-                    "provider": "keil",
-                    "action": args.action,
-                    "project": project,
-                    "target": target,
-                    "artifacts": artifacts,
-                    **artifacts,
-                },
-                str(workspace),
-            )
-
-        # 构建成功后，将确认过的参数写回工程级配置
-        if raw_result["status"] == "ok":
-            project_rel = _make_relative_to_workspace(workspace, project)
-            save_project_config(
-                str(workspace),
-                {
-                    "project": project_rel,
-                    "target": target or "",
-                    "log_dir": _make_relative_to_workspace(workspace, log_dir),
-                },
-            )
-
+        state_info = raw_result.get("state")
         result = make_result(
             status=raw_result["status"],
             action=args.action,

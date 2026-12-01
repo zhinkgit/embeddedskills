@@ -146,8 +146,8 @@ python <skill-dir>/scripts/keil_build.py <build|rebuild|clean|flash> \
 - `.uvproj`（旧版 MDK4 工程）与 `.uvprojx` 共用同一套 XML 结构（Target/TargetOption/TargetCommonOption），产物解析、Target 枚举、扫描均已支持两种后缀
 - 不自动猜测工程路径或 Target，有歧义时必须询问用户
 - 参数解析优先级详见上方"参数解析优先级"章节
-- 构建成功后优先使用返回的 `flash_file` / `debug_file` 与 `jlink/openocd` 串联
-- `flash` 前必须确认最近一次构建成功（errors == 0）
+- 构建成功时仍可能没有经验证的固件。仅在实际返回 `flash_file` / `debug_file` 时才将它们交给 `jlink/openocd`。
+- `flash` 需要同一工作区中对应工程及 Target 的最近一次构建已通过验证，且工程配置和产物仍匹配。
 - `clean` 不在自动流程中隐式执行
 - 构建失败时优先展示首个错误和日志文件路径
 - 结果回显中始终包含工程名、Target 名、日志路径；若识别到产物路径也要回显
