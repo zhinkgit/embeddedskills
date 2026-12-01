@@ -34,8 +34,8 @@ from jlink_runtime import (
 # J-Link Commander 命令模板
 TEMPLATES = {
     "info": "si {interface}\nspeed {speed}\nconnect\nsleep 200\nexit\n",
-    "flash_hex": "si {interface}\nspeed {speed}\nconnect\nloadfile {file}\nr\ng\nexit\n",
-    "flash_bin": "si {interface}\nspeed {speed}\nconnect\nloadbin {file},{address}\nr\ng\nexit\n",
+    "flash_hex": 'si {interface}\nspeed {speed}\nconnect\nloadfile "{file}"\nr\ng\nexit\n',
+    "flash_bin": 'si {interface}\nspeed {speed}\nconnect\nloadbin "{file}",{address}\nr\ng\nexit\n',
     "read_mem": "si {interface}\nspeed {speed}\nconnect\nhalt\nmem{width} {address},{length}\nexit\n",
     "write_mem": "si {interface}\nspeed {speed}\nconnect\nhalt\nw{width} {address},{value}\nexit\n",
     "regs": "si {interface}\nspeed {speed}\nconnect\nhalt\nregs\nexit\n",
@@ -56,6 +56,18 @@ ERROR_PATTERNS = [
     (r"Unknown device", "unknown_device", "未知芯片型号，请确认 --device 参数"),
     (r"VTarget too low", "vtarget_low", "目标电压过低，请检查目标板供电"),
 ]
+
+FLASH_DOWNLOAD_START = re.compile(r"^\s*Downloading (?:file\s|\d+\s+bytes?\b)", re.IGNORECASE | re.MULTILINE)
+FLASH_DOWNLOAD_OK = re.compile(
+    r"(?:^|\.\.\.)[ \t]*(?:O\.K\.|Verify successful\.?|Download verified successfully\.?)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+FLASH_DOWNLOAD_FAILED = re.compile(
+    r"^(?:J-Link:\s*)?(?:\*+\s*)?(?:Error\b|"
+    r"(?:Cannot|Failed to) (?:open|download|program|verify)\b|"
+    r"(?:Flash download|Download|Programming|Verification|Verify)\s*(?::\s*)?(?:failed|error)\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def build_jlink_cmd(exe: str, device: str, script_path: str, serial_no: str = "") -> list:
@@ -113,8 +125,10 @@ def parse_output(stdout: str, action: str) -> dict:
         speed = re.search(r"Downloading\s+\d+\s+bytes?\s.*?(\d+\.\d+)\s*KB/s", stdout)
         if speed:
             result["speed_kbps"] = float(speed.group(1))
-        if "O.K." in stdout or "Verify successful" in stdout or "Download verified successfully" in stdout:
-            result["verified"] = True
+        download = FLASH_DOWNLOAD_START.search(stdout)
+        if download:
+            output = re.split(r"^\s*J-Link>", stdout[download.start():], maxsplit=1, flags=re.MULTILINE)[0]
+            result["verified"] = bool(FLASH_DOWNLOAD_OK.search(output))
 
     # read-mem: 提取内存数据
     elif action == "read-mem":
@@ -179,6 +193,12 @@ def run_jlink(exe: str, device: str, action: str, interface: str = "SWD",
 
     # 选择模板
     if action == "flash":
+        if any(char in file for char in ('"', "\r", "\n")):
+            return {
+                "status": "error",
+                "action": action,
+                "error": {"code": "invalid_file_path", "message": "固件路径不能包含双引号或换行"},
+            }
         if file.lower().endswith(".bin"):
             if not address:
                 return {
@@ -304,15 +324,25 @@ def run_jlink(exe: str, device: str, action: str, interface: str = "SWD",
             if k != "raw":
                 details[k] = v
 
-        # 判断状态: returncode!=0 可能只是警告，需结合输出判断
-        if proc.returncode != 0 and "error_code" not in parsed:
-            if action == "flash" and parsed.get("verified"):
-                status = "ok"
-            else:
-                status = "error"
-                summary = f"执行返回非零退出码: {proc.returncode}"
-        else:
-            status = "ok"
+        if action == "flash":
+            failure = FLASH_DOWNLOAD_FAILED.search(f"{proc.stdout}\n{proc.stderr}")
+            if proc.returncode != 0 or failure or not parsed.get("verified"):
+                details["verified"] = False
+                message = "J-Link 输出中未找到本次下载的成功记录"
+                if failure:
+                    message = failure.string[failure.start():].splitlines()[0].strip()
+                elif proc.returncode != 0:
+                    message = f"J-Link 烧录返回非零退出码: {proc.returncode}"
+                return {
+                    "status": "error",
+                    "action": action,
+                    "error": {"code": "flash_failed", "message": message},
+                    "details": details,
+                }
+
+        status = "ok" if proc.returncode == 0 else "error"
+        if status == "error":
+            summary = f"执行返回非零退出码: {proc.returncode}"
 
         return {
             "status": status,
