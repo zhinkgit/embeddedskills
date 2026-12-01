@@ -455,6 +455,14 @@ def _run_attempt(uv4_exe, action, project, target, log_dir, clean_first, common,
     records = get_state_entry(attempts, key)
     previous = get_state_entry(records, target)
     if action == "flash":
+        if Path(project).suffix.lower() == ".uvmpw":
+            return {
+                "status": "error", "action": action, "details": {"project": project, "target": target, "log_dir": log_dir},
+                "error": {
+                    "code": "build_not_clean",
+                    "message": "请指定 .uvmpw 中要烧录的 .uvprojx 或 .uvproj 和 Target，先构建该子工程，再用相同参数执行 flash。",
+                },
+            }
         if not check_last_build_ok(Path(project), common, digest, previous):
             return {
                 "status": "error", "action": action, "details": {"project": project, "target": target, "log_dir": log_dir},
