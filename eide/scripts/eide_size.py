@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from shutil import which
 
-from eide_runtime import ArgumentParser, load_local_config, output_json, run_cli
+from eide_runtime import ArgumentParser, EnvConfigError, load_env_config, output_json, run_cli
 
 
 def _find_size_tool(prefix: str) -> str:
@@ -264,12 +264,36 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    local_config = load_local_config(__file__)
-    prefix = (
-        args.toolchain_prefix
-        or local_config.get("toolchain_prefix")
-        or "arm-none-eabi-"
-    )
+    if args.toolchain_prefix:
+        prefix = args.toolchain_prefix
+    else:
+        try:
+            env_cfg = load_env_config("eide")
+            raw_prefix = env_cfg.section.get("toolchain_prefix")
+            if raw_prefix is None or raw_prefix == "":
+                prefix = "arm-none-eabi-"
+            elif isinstance(raw_prefix, str):
+                prefix = raw_prefix
+            else:
+                raise EnvConfigError(
+                    "invalid_config",
+                    f"eide.toolchain_prefix 必须为字符串（当前为 {type(raw_prefix).__name__}）",
+                    source=env_cfg.source_label("eide", "toolchain_prefix"),
+                    config_path=str(env_cfg.config_path) if env_cfg.config_path else None,
+                )
+        except EnvConfigError as exc:
+            err_payload = {
+                "status": "error",
+                "action": args.command or "size",
+                "summary": exc.message,
+                "details": exc.details,
+                "error": {"code": exc.code, "message": exc.message},
+            }
+            if args.as_json:
+                output_json(err_payload)
+            else:
+                print(f"Error: {exc.message}", file=sys.stderr)
+            sys.exit(1)
     size_tool = _find_size_tool(prefix)
 
     if args.command == "analyze":

@@ -1,4 +1,5 @@
 {
-  "uv4_exe": "C:\\Keil_v5\\UV4\\UV4.exe",
-  "operation_mode": 1
+  "tools": {
+    "uv4": "C:\\Keil_v5\\UV4\\UV4.exe"
+  }
 }

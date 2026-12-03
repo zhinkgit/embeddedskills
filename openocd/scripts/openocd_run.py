@@ -11,22 +11,21 @@ from pathlib import Path
 
 
 from openocd_runtime import (  # noqa: E402
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
     make_timing,
-    normalize_path,
     now_iso,
     output_json,
     parameter_context,
     resolve_param,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -421,7 +420,7 @@ def main() -> None:
     parser.add_argument("--mode", default="run", choices=["halt", "run", "init", "auto", "mass", "sector"], help="reset/erase 模式")
     parser.add_argument("--bank", default=None, help="Flash bank 编号（erase 用，默认 0）")
     parser.add_argument("--command", nargs="+", default=None, help="raw 模式下执行的 OpenOCD 命令列表")
-    parser.add_argument("--config", default=None, help="skill config.json 路径")
+    parser.add_argument("--config", default=None, help="环境配置文件路径（默认读取 ~/.embeddedskills/config.json）")
     parser.add_argument("--workspace", default=None, help="workspace 根目录，默认当前目录")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -429,8 +428,6 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    config = load_json_file(config_path)
     state = load_workspace_state(str(workspace))
     state_lookup = _state_lookup(state)
     project_config = load_project_config(str(workspace))
@@ -439,8 +436,20 @@ def main() -> None:
     oc_params = resolve_openocd_params(args, project_config, state_lookup)
 
     parameter_sources: dict[str, str] = {}
+    config_path: str | None = None
+    config: dict = {}
     try:
-        exe, parameter_sources["exe"] = resolve_param("exe", args.exe, config=config, config_keys=["exe"], required=True)
+        env_cfg = load_env_config("openocd", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        config = env_cfg.section
+
+        exe, parameter_sources["exe"] = resolve_tool(
+            env_cfg,
+            tool_key="openocd",
+            backend_skill="openocd",
+            cli_value=args.exe,
+            required=True,
+        )
 
         # 从工程配置或 state 解析 board/interface/target
         board = oc_params["board"]
@@ -460,14 +469,32 @@ def main() -> None:
         )
         if not is_missing(file_path):
             file_path = str((workspace / Path(str(file_path)).expanduser()).resolve())
+        raw_op_mode = config.get("operation_mode", 1)
+        if isinstance(raw_op_mode, (bool, float)):
+            raise EnvConfigError(
+                "invalid_config",
+                f"openocd.operation_mode 必须为整数：{raw_op_mode!r}",
+                source=env_cfg.source_label("openocd", "operation_mode"),
+                config_path=config_path,
+            )
+        try:
+            operation_mode = int(raw_op_mode)
+        except (TypeError, ValueError) as exc:
+            raise EnvConfigError(
+                "invalid_config",
+                f"openocd.operation_mode 必须为整数：{raw_op_mode!r}",
+                source=env_cfg.source_label("openocd", "operation_mode"),
+                config_path=config_path,
+            ) from exc
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action=args.action,
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(provider="openocd", workspace=str(workspace), parameter_sources=parameter_sources, config_path=config_path),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -476,7 +503,7 @@ def main() -> None:
             print(f"错误: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    if args.action == "raw" and int(config.get("operation_mode", 1)) >= 3:
+    if args.action == "raw" and operation_mode >= 3:
         message = "operation_mode=3 时禁止直接执行 raw 命令，请先切换模式或显式确认后再执行"
         result = make_result(
             status="error",

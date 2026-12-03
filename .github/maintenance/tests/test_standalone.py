@@ -52,17 +52,51 @@ class StandaloneTests(unittest.TestCase):
         temporary = TemporaryDirectory(prefix="workspace ", dir=self.base)
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name).resolve()
+        home_temp = TemporaryDirectory(prefix="home ", dir=self.base)
+        self.addCleanup(home_temp.cleanup)
+        self.home = Path(home_temp.name).resolve()
 
-    def cli(self, skill, script, *args):
-        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
+    def isolated_env(self, extra: dict | None = None) -> dict[str, str]:
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.upper().startswith("PYTHON") and key.upper() != "EMBEDDEDSKILLS_CONFIG"
+        }
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["HOME"] = str(self.home)
+        if os.name == "nt":
+            env["USERPROFILE"] = str(self.home)
+            drive, rest = os.path.splitdrive(str(self.home))
+            if drive:
+                env["HOMEDRIVE"] = drive
+                env["HOMEPATH"] = rest
+            else:
+                env.pop("HOMEDRIVE", None)
+                env.pop("HOMEPATH", None)
+        if extra:
+            for key, value in extra.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = str(value)
+        return env
+
+    def write_user_config(self, payload: dict | str) -> Path:
+        path = self.home / ".embeddedskills" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, indent=2)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def cli(self, skill, script, *args, env_extra: dict | None = None):
+        env = self.isolated_env(env_extra)
         return subprocess.run([sys.executable, str(self.skills[skill] / "scripts" / script), *map(str, args)],
                               cwd=self.workspace, env=env, text=True, encoding="utf-8",
                               capture_output=True, timeout=25)
 
-    def json_cli(self, skill, script, *args, success=True):
-        call = self.cli(skill, script, *args)
+    def json_cli(self, skill, script, *args, success=True, env_extra: dict | None = None):
+        call = self.cli(skill, script, *args, env_extra=env_extra)
         self.assertEqual(call.returncode == 0, success, (call.stdout, call.stderr))
         payload = json.loads(call.stdout)
         self.assertTrue({"status", "action", "summary", "details"} <= payload.keys(), payload)
@@ -161,7 +195,7 @@ with patch.object(transport, "serial_module", return_value=(serial, lister)):
         session.close()
 """
         args = [sys.executable, "-I", "-B", "-c", test_source, str(self.skills["terminal"] / "scripts")]
-        response = subprocess.run(args, cwd=self.workspace, capture_output=True, text=True, timeout=15)
+        response = subprocess.run(args, cwd=self.workspace, env=self.isolated_env(), capture_output=True, text=True, timeout=15)
         self.assertEqual(response.returncode, 0, response.stderr)
 
     def test_workflow_discovers_and_plans_three_build_backends_read_only(self):
@@ -179,10 +213,8 @@ with patch.object(transport, "serial_module", return_value=(serial, lister)):
         params = projects / "eide" / "build" / "debug" / "builder.params"
         params.parent.mkdir(parents=True)
         params.write_text("{}", encoding="utf-8")
-        config = self.skills["workflow"] / "config.json"
-        config.write_text(json.dumps({"tools": {name: sys.executable for name in (
-            "cmake", "uv4", "unify_builder", "openocd", "probe_rs", "gdb")}}), encoding="utf-8")
-        self.addCleanup(config.unlink)
+        self.write_user_config({"tools": {name: sys.executable for name in (
+            "cmake", "uv4", "unify_builder", "openocd", "probe_rs", "gdb")}})
         snapshot = sorted((file.relative_to(projects), file.read_bytes()) for file in projects.rglob("*") if file.is_file())
 
         def call(action, *args):
@@ -206,6 +238,7 @@ with patch.object(transport, "serial_module", return_value=(serial, lister)):
         path = self.workspace / ".embeddedskills" / "config.json"
         path.parent.mkdir()
         path.write_text(json.dumps({"eide": {"project": "selected", "config": "Selected"}}), encoding="utf-8")
+        self.write_user_config({"tools": {"unify_builder": sys.executable}})
         source = r"""
 import sys
 from unittest.mock import patch
@@ -219,13 +252,11 @@ def mock_builder(**args):
     return {"status": "error", "error": {"code": "simulated_build_failure", "message": "mock failure"}}
 
 sys.argv = ["eide_build.py", "build", "--json"]
-with patch.object(eide_build, "load_local_config", return_value={
-    "builder_exe": sys.executable, "default_project": "wrong", "default_config": "Wrong"
-}), patch.object(eide_build, "run_builder", side_effect=mock_builder):
+with patch.object(eide_build, "run_builder", side_effect=mock_builder):
     eide_build.main()
 """
         proc = subprocess.run([sys.executable, "-I", "-B", "-c", source, str(self.skills["eide"] / "scripts")],
-                              cwd=self.workspace, capture_output=True, encoding="utf-8", timeout=15)
+                              cwd=self.workspace, env=self.isolated_env(), capture_output=True, encoding="utf-8", timeout=15)
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertTrue(proc.stdout, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["error"]["code"], "simulated_build_failure")
@@ -243,7 +274,7 @@ with patch.object(eide_build, "load_local_config", return_value={
                 )
                 proc = subprocess.run([sys.executable, "-I", "-B", "-c", source, scripts,
                                        f"{prefix}_runtime", name, str(self.workspace)],
-                                      cwd=self.workspace, capture_output=True, timeout=15)
+                                      cwd=self.workspace, env=self.isolated_env(), capture_output=True, timeout=15)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
         for name in ENTRYPOINTS.keys() - {"terminal", "workflow"}:
             path = self.workspace / ".embeddedskills" / "state" / f"{name}.json"
@@ -257,7 +288,7 @@ with patch.object(eide_build, "load_local_config", return_value={
         )
         processes = [subprocess.Popen([sys.executable, "-I", "-B", "-c", source,
                                        str(self.skills[name] / "scripts"), f"{name}_runtime", str(self.workspace)],
-                                      cwd=self.workspace, stderr=subprocess.PIPE) for name in ("can", "serial")]
+                                      cwd=self.workspace, env=self.isolated_env(), stderr=subprocess.PIPE) for name in ("can", "serial")]
         for process in processes:
             _, stderr = process.communicate(timeout=20)
             self.assertEqual(process.returncode, 0, stderr)
@@ -387,3 +418,272 @@ with patch.object(eide_build, "load_local_config", return_value={
                 await echo_server.wait_closed()
 
         asyncio.run(exercise())
+
+    def test_user_config_alignment_strict_validation_and_no_legacy_skill_dir_fallback(self):
+        # 1. When ~/.embeddedskills/config.json does NOT exist, <SKILL_DIR>/config.json is STILL ignored
+        (self.workspace / "board.uvprojx").write_text("<Project><Targets><Target><TargetName>Debug</TargetName></Target></Targets></Project>", encoding="utf-8")
+        legacy_file = self.skills["workflow"] / "config.json"
+        legacy_file.write_text(json.dumps({"tools": {"uv4": sys.executable}}), encoding="utf-8")
+        self.addCleanup(lambda: legacy_file.unlink(missing_ok=True))
+
+        empty_path = self.workspace / "empty_bin"
+        empty_path.mkdir()
+        no_user_plan = self.json_cli(
+            "workflow", "workflow.py", "plan", "--build-backend", "keil", "--json",
+            env_extra={"PATH": str(empty_path)},
+        )["details"]
+        self.assertEqual(no_user_plan["steps"][0]["status"], "blocked", no_user_plan)
+
+        # 2. workflow and direct skill share identical PATH candidates (e.g. gdb-multiarch)
+        path_bin = self.workspace / "path_bin"
+        path_bin.mkdir()
+        fake_openocd = path_bin / ("openocd.bat" if os.name == "nt" else "openocd")
+        fake_gdb = path_bin / ("gdb-multiarch.bat" if os.name == "nt" else "gdb-multiarch")
+        for stub in (fake_openocd, fake_gdb):
+            stub.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+            if os.name != "nt":
+                stub.chmod(0o755)
+
+        elf = self.workspace / "app.elf"
+        elf.write_bytes(b"elf")
+        ws_cfg = self.workspace / ".embeddedskills" / "config.json"
+        ws_cfg.parent.mkdir(parents=True, exist_ok=True)
+        ws_cfg.write_text(json.dumps({
+            "workflow": {
+                "debug_backend": "openocd",
+                "elf": "app.elf",
+                "openocd": {"board": "board/demo.cfg"},
+            }
+        }), encoding="utf-8")
+        path_plan = self.json_cli(
+            "workflow", "workflow.py", "plan", "--json",
+            env_extra={"PATH": str(path_bin)},
+        )["details"]
+        oc_debug = [s for s in path_plan["steps"] if s["stage"] == "debug"][0]
+        self.assertEqual(oc_debug["status"], "ready", oc_debug)
+        self.assertEqual(Path(oc_debug["commands"][0]["argv"][0]).resolve(), fake_openocd.resolve())
+        self.assertEqual(Path(oc_debug["commands"][1]["argv"][0]).resolve(), fake_gdb.resolve())
+
+        # 3. Backend skill section overrides top-level tools for both workflow and direct skill
+        ws_cfg.write_text(json.dumps({
+            "workflow": {
+                "debug_backend": "jlink",
+                "elf": "app.elf",
+                "jlink": {"device": "STM32F407VG"},
+            }
+        }), encoding="utf-8")
+        stub_dir = self.workspace / "stubs"
+        stub_dir.mkdir()
+        shared_gdb = stub_dir / ("shared-gdb.bat" if os.name == "nt" else "shared-gdb")
+        jlink_gdb = stub_dir / ("jlink-gdb.bat" if os.name == "nt" else "jlink-gdb")
+        jlink_srv = stub_dir / ("jlink-srv.bat" if os.name == "nt" else "jlink-srv")
+        for stub in (shared_gdb, jlink_gdb, jlink_srv):
+            stub.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+            if os.name != "nt":
+                stub.chmod(0o755)
+
+        self.write_user_config({
+            "tools": {"gdb": str(shared_gdb), "jlink_gdbserver": str(jlink_srv)},
+            "jlink": {"gdb_exe": str(jlink_gdb)},
+        })
+
+        # Empty/whitespace EMBEDDEDSKILLS_CONFIG is treated as unset
+        plan = self.json_cli("workflow", "workflow.py", "plan", "--json", env_extra={"EMBEDDEDSKILLS_CONFIG": "   "})["details"]
+        debug_step = [s for s in plan["steps"] if s["stage"] == "debug"][0]
+        self.assertEqual(debug_step["status"], "ready", debug_step)
+        self.assertEqual(Path(debug_step["commands"][0]["argv"][0]).resolve(), jlink_srv.resolve())
+        self.assertEqual(Path(debug_step["commands"][1]["argv"][0]).resolve(), jlink_gdb.resolve())
+
+        # 4. Explicit broken override fails fast with non-zero exit & tool_not_found in BOTH workflow and direct skills
+        override_cfg = self.workspace / "override.json"
+        override_cfg.write_text(json.dumps({
+            "tools": {
+                "uv4": str(self.workspace / "does-not-exist-uv4.exe"),
+                "jlink": str(self.workspace / "does-not-exist-jlink.exe"),
+                "jlink_gdbserver": str(self.workspace / "does-not-exist-gdbserver.exe"),
+            }
+        }), encoding="utf-8")
+        err_keil = self.json_cli("keil", "keil_build.py", "build", "--json", success=False,
+                                 env_extra={"EMBEDDEDSKILLS_CONFIG": str(override_cfg)})
+        self.assertEqual(err_keil["error"]["code"], "tool_not_found")
+        err_wf = self.json_cli("workflow", "workflow.py", "plan", "--json", success=False,
+                               env_extra={"EMBEDDEDSKILLS_CONFIG": str(override_cfg)})
+        self.assertEqual(err_wf["error"]["code"], "tool_not_found")
+        err_swo = self.json_cli("jlink", "jlink_swo.py", "--json", success=False,
+                                env_extra={"EMBEDDEDSKILLS_CONFIG": str(override_cfg)})
+        self.assertEqual(err_swo["error"]["code"], "tool_not_found")
+
+        # 5. Non-executable plain text file (e.g. LICENSE) is rejected as tool_not_found
+        plain_file = self.workspace / "LICENSE"
+        plain_file.write_text("MIT", encoding="utf-8")
+        plain_cfg = self.workspace / "plain_tool.json"
+        plain_cfg.write_text(json.dumps({"tools": {"uv4": str(plain_file)}}), encoding="utf-8")
+        err_plain = self.json_cli("keil", "keil_build.py", "build", "--config", str(plain_cfg), "--json", success=False)
+        self.assertEqual(err_plain["error"]["code"], "tool_not_found", err_plain)
+
+        # 6. CLI --config strict validation: typo section, unknown tools key, mixed keys, duplicate keys, bad version, ambiguous Windows path
+        bad_cases = [
+            ("typo.json", '{"kiel": {"uv4_exe": "UV4.exe"}}', "invalid_config"),
+            ("unknown_tool.json", '{"tools": {"cmkae": "cmake"}}', "invalid_config"),
+            ("mixed.json", '{"tools": {"uv4": "UV4.exe"}, "uv4_exe": "UV4.exe"}', "invalid_config"),
+            ("dup.json", '{"tools": {"uv4": "a"}, "tools": {"uv4": "b"}}', "invalid_config"),
+            ("bool_ver.json", '{"schema_version": true, "tools": {}}', "invalid_config"),
+            ("float_ver.json", '{"schema_version": 1.0, "tools": {}}', "invalid_config"),
+            ("win_drive_rel.json", json.dumps({"tools": {"uv4": "C:UV4.exe"}}), "invalid_config"),
+            ("win_root_rel.json", json.dumps({"tools": {"uv4": r"\tools\UV4.exe"}}), "invalid_config"),
+        ]
+        for fname, raw, expected_code in bad_cases:
+            with self.subTest(case=fname):
+                p = self.workspace / fname
+                p.write_text(raw, encoding="utf-8")
+                res = self.json_cli("keil", "keil_build.py", "build", "--config", str(p), "--json", success=False)
+                self.assertEqual(res["error"]["code"], expected_code, (fname, res))
+                if fname == "win_root_rel.json":
+                    self.assertIn("无盘符根相对路径", res["error"]["message"])
+
+        # 7. Type validation for skill-specific fields (toolchain_prefix, swo_command, operation_mode)
+        bad_types_cfg = self.workspace / "bad_types.json"
+        bad_types_cfg.write_text(json.dumps({
+            "eide": {"toolchain_prefix": 7},
+            "jlink": {"swo_command": "viewer"},
+            "openocd": {"exe": str(fake_openocd), "operation_mode": "bad"},
+        }), encoding="utf-8")
+        eide_bad = self.json_cli("eide", "eide_size.py", "analyze", "--elf", str(elf), "--json", success=False,
+                                 env_extra={"EMBEDDEDSKILLS_CONFIG": str(bad_types_cfg)})
+        self.assertEqual(eide_bad["error"]["code"], "invalid_config")
+        swo_bad = self.json_cli("jlink", "jlink_swo.py", "--json", success=False,
+                                env_extra={"EMBEDDEDSKILLS_CONFIG": str(bad_types_cfg)})
+        self.assertEqual(swo_bad["error"]["code"], "invalid_config")
+        oc_bad = self.json_cli("openocd", "openocd_run.py", "probe", "--board", "b.cfg", "--json", success=False,
+                               env_extra={"EMBEDDEDSKILLS_CONFIG": str(bad_types_cfg)})
+        self.assertEqual(oc_bad["error"]["code"], "invalid_config")
+
+        # 8. CLI --config accepts legacy flat format for keil_build
+        flat_keil = self.workspace / "flat_keil.json"
+        flat_keil.write_text(json.dumps({"uv4_exe": str(self.workspace / "missing-flat-uv4.exe")}), encoding="utf-8")
+        res_flat = self.json_cli("keil", "keil_build.py", "build", "--config", str(flat_keil), "--json", success=False)
+        self.assertEqual(res_flat["error"]["code"], "tool_not_found")
+        self.assertEqual(res_flat["details"].get("source"), "cli_config:uv4_exe")
+
+    def test_corrupt_user_config_does_not_block_unrelated_commands(self):
+        self.write_user_config("{corrupt json")
+        # Also test bad workspace project config does not block terminal exec local
+        ws_cfg = self.workspace / ".embeddedskills" / "config.json"
+        ws_cfg.parent.mkdir(parents=True, exist_ok=True)
+        ws_cfg.write_text("{corrupt project json", encoding="utf-8")
+
+        ok_local = self.terminal("exec", "local", "--", sys.executable, "-c", "print('alive')")
+        self.assertEqual(ok_local["details"]["stdout"].strip(), "alive")
+        ok_keil_scan = self.json_cli("keil", "keil_project.py", "scan", "--root", str(self.workspace), "--json")
+        self.assertEqual(ok_keil_scan["status"], "ok")
+        # jlink_swo with explicit --viewer-cmd bypasses user env config completely
+        swo_proc = self.cli("jlink", "jlink_swo.py", "--viewer-cmd", sys.executable, "-c", "print('swo_ok')", "--duration", "0.5", "--json")
+        self.assertEqual(swo_proc.returncode, 0, swo_proc.stdout + swo_proc.stderr)
+
+        # Remove corrupt workspace config so consumer assertions specifically exercise ~/.embeddedskills/config.json
+        ws_cfg.unlink()
+
+        # Consumer commands strictly fail with invalid_config
+        bad_wf = self.json_cli("workflow", "workflow.py", "plan", "--json", success=False)
+        self.assertEqual(bad_wf["error"]["code"], "invalid_config")
+        bad_keil = self.json_cli("keil", "keil_build.py", "build", "--json", success=False)
+        self.assertEqual(bad_keil["error"]["code"], "invalid_config")
+        bad_gcc = self.json_cli("gcc", "gcc_build.py", "build", "--json", success=False)
+        self.assertEqual(bad_gcc["error"]["code"], "invalid_config")
+
+    def test_project_config_overrides_probe_serial_and_ports(self):
+        stub = self.workspace / ("tool.bat" if os.name == "nt" else "tool")
+        stub.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+        if os.name != "nt":
+            stub.chmod(0o755)
+        self.write_user_config({
+            "tools": {"jlink": str(stub), "jlink_gdbserver": str(stub), "probe_rs": str(stub), "gdb": str(stub), "openocd": str(stub)},
+            "jlink": {"rtt_exe": str(stub), "serial_no": "ENV-111", "rtt_telnet_port": 19022},
+            "openocd": {"gdb_port": 3334, "telnet_port": 4445},
+            "probe-rs": {"gdb_port": 3335},
+        })
+        ws_cfg = self.workspace / ".embeddedskills" / "config.json"
+        ws_cfg.parent.mkdir(parents=True, exist_ok=True)
+        ws_cfg.write_text(json.dumps({
+            "jlink": {"device": "STM32F407VG", "serial_no": "PROJ-999", "rtt_telnet_port": 0},
+            "openocd": {"board": "board/demo.cfg", "gdb_port": 0, "telnet_port": 4450},
+            "probe-rs": {"chip": "STM32F407VGTx", "gdb_port": 0},
+        }), encoding="utf-8")
+
+        check_src = r"""
+import io, sys, types
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import jlink_exec, jlink_rtt
+args = types.SimpleNamespace(
+    workspace=sys.argv[4], device=None, interface=None, speed=None, exe="", serial_no=""
+)
+p = jlink_exec.resolve_device_params(args)
+assert p["serial_no"] == "PROJ-999", p
+assert p["serial_no_source"] == "project_config:serial_no", p
+
+# Verify jlink_rtt.main() passes project rtt_telnet_port=0 & serial_no=PROJ-999 directly to start_gdbserver
+captured_rtt = {}
+def fake_start_gdb(**kwargs):
+    captured_rtt.update(kwargs)
+    raise RuntimeError("stop_after_capture")
+with patch.object(sys, "argv", ["jlink_rtt.py", "--workspace", sys.argv[4], "--json"]), \
+        patch.object(jlink_rtt, "start_gdbserver", side_effect=fake_start_gdb), \
+        redirect_stdout(io.StringIO()):
+    try:
+        jlink_rtt.main()
+    except (SystemExit, RuntimeError):
+        pass
+assert captured_rtt.get("serial_no") == "PROJ-999", captured_rtt
+assert captured_rtt.get("rtt_port") == 0, captured_rtt
+
+# Verify openocd_telnet.main() allows project gdb_port=0 & overrides telnet_port=4450 into build_openocd_cmd
+sys.path.insert(0, sys.argv[2])
+import openocd_telnet
+captured_oc = {}
+def fake_build_oc(**kwargs):
+    captured_oc.update(kwargs)
+    return ["openocd"]
+with patch.object(sys, "argv", ["openocd_telnet.py", "halt", "--workspace", sys.argv[4], "--json"]), \
+        patch.object(openocd_telnet, "build_openocd_cmd", side_effect=fake_build_oc), \
+        patch.object(openocd_telnet, "start_openocd_server", side_effect=RuntimeError("stop_oc")), \
+        redirect_stdout(io.StringIO()):
+    try:
+        openocd_telnet.main()
+    except (SystemExit, RuntimeError):
+        pass
+assert captured_oc.get("gdb_port") == 0, captured_oc
+assert captured_oc.get("telnet_port") == 4450, captured_oc
+
+# Verify probe_rs_gdb preserves project gdb_port=0 AND CLI --gdb-port 0
+sys.path.insert(0, sys.argv[3])
+import _env_config as pr_env, probe_rs_gdb
+pr_cfg = pr_env.load_env_config("probe-rs")
+p_args = types.SimpleNamespace(
+    exe=None, gdb_exe=None, chip=None, protocol=None, probe=None, speed=None,
+    connect_under_reset=False, elf=None, gdb_port=None
+)
+pr_params, pr_sources = probe_rs_gdb.resolve_probe_params(
+    p_args, pr_cfg, {"chip": "STM32F407VGTx", "gdb_port": 0}, {}, probe_rs_gdb.Path(sys.argv[4])
+)
+assert pr_params["gdb_port"] == 0, pr_params
+assert pr_sources["gdb_port"] == "project_config:gdb_port", pr_sources
+
+p_args.gdb_port = 0
+pr_params2, pr_sources2 = probe_rs_gdb.resolve_probe_params(
+    p_args, pr_cfg, {"chip": "STM32F407VGTx", "gdb_port": 3344}, {}, probe_rs_gdb.Path(sys.argv[4])
+)
+assert pr_params2["gdb_port"] == 0, pr_params2
+assert pr_sources2["gdb_port"] == "cli", pr_sources2
+"""
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", check_src,
+             str(self.skills["jlink"] / "scripts"),
+             str(self.skills["openocd"] / "scripts"),
+             str(self.skills["probe-rs"] / "scripts"),
+             str(self.workspace)],
+            cwd=self.workspace, env=self.isolated_env(), capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

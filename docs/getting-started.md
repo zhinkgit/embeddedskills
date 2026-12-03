@@ -88,18 +88,21 @@ git clone https://github.com/zhinkgit/embeddedskills.git .codex/skills
 
 ## 3. 配置环境参数
 
-Skill 采用三层配置，优先级从高到低：
+配置按职责分为**本机环境级**与**工程级**两层，按参数类型解析：
 
 ```
-CLI 参数
-  └─► skill/config.json              ← 工具路径、本机硬件参数（UV4.exe、JLink.exe 等）
-        └─► .embeddedskills/config.json  ← 工程默认配置（目标芯片、接口、日志目录）
-              └─► .embeddedskills/state/<skill>.json  ← 运行状态（上次构建/烧录/调试记录）
-                    └─► 默认值
+工具路径（本机环境级）：
+  CLI 参数 → ~/.embeddedskills/config.json (<skill> 段 → tools 段) → 系统 PATH
+
+工程参数（项目级）：
+  CLI 参数 → <workspace>/.embeddedskills/config.json → <workspace>/.embeddedskills/state/<skill>.json → 自动发现 / 默认值
+
+探针绑定与本地端口：
+  CLI 参数 → <workspace>/.embeddedskills/config.json → ~/.embeddedskills/config.json → 状态 / 默认值
 ```
 
 > [!NOTE]
-> **不需要手动编辑配置文件**。首次使用时直接和 AI 对话，AI 会根据上下文引导你填写工具路径、目标芯片等参数，并自动写入配置文件。
+> **工具已在 `PATH` 中时无需创建任何环境配置文件**。若本机工具不在 `PATH` 中（如 Keil `UV4.exe`、EIDE `unify_builder`），请参考 [`docs/config.example.json`](config.example.json) 手动编辑 `~/.embeddedskills/config.json`（或通过 `EMBEDDEDSKILLS_CONFIG` 指定路径）；脚本绝不会自动写入本机环境配置文件，仅会将确认过的**工程参数**写回 `<workspace>/.embeddedskills/config.json`。
 
 ---
 

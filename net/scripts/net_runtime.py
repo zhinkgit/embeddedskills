@@ -19,6 +19,16 @@ from time import sleep
 from typing import Any
 
 
+from _env_config import (
+    EnvConfig,
+    EnvConfigError,
+    default_user_config_path,
+    load_env_config,
+    resolve_executable,
+    resolve_tool,
+)
+
+
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SKILL_NAME = "net"
 STATE_DIR_NAME = ".embeddedskills"
@@ -142,14 +152,35 @@ def save_json_file(path: str | Path, data: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def load_local_config() -> dict:
-    """加载 skill/config.json（环境级配置）"""
-    return load_json_file(SKILL_DIR / "config.json")
+def resolve_net_tool(
+    env_cfg: EnvConfig,
+    *,
+    key: str,
+    default_name: str,
+    cli_value: str | None = None,
+) -> tuple[str, str]:
+    """解析网络抓包工具路径：CLI > ~/.embeddedskills/config.json (net.<key>) > PATH > Windows Wireshark 默认目录。
 
+    若显式配置或 CLI 指定的路径/命令无效，直接抛出 EnvConfigError，不静默回退。
+    """
+    default_candidates = (default_name, default_name.removesuffix(".exe")) if default_name.endswith(".exe") else (default_name,)
+    resolved, src = resolve_tool(
+        env_cfg,
+        backend_skill="net",
+        backend_keys=(key,),
+        cli_value=cli_value,
+        default_candidates=default_candidates,
+        required=False,
+    )
+    if resolved:
+        return resolved, src
 
-def save_local_config(data: dict) -> None:
-    """保存环境级配置到 skill/config.json"""
-    save_json_file(SKILL_DIR / "config.json", data)
+    for base_dir in WINDOWS_TOOL_DIRS:
+        candidate_path = base_dir / default_name
+        if candidate_path.is_file():
+            return str(candidate_path.resolve()), "default_install_dir"
+
+    return default_name, "default"
 
 
 def workspace_root(workspace: str | None = None) -> Path:
@@ -484,12 +515,15 @@ def get_net_config(
     cli_scan_ports: str | None = None,
     cli_capture_format: str | None = None,
     workspace: str | None = None,
+    *,
+    require_tshark: bool = False,
+    require_capinfos: bool = False,
 ) -> tuple[dict, dict]:
     """
     获取网络配置，按优先级解析参数。
+    仅按需读取 ~/.embeddedskills/config.json 解析实际消费的 tshark / capinfos。
     返回 (config_dict, sources_dict)
     """
-    local_cfg = load_local_config()
     proj_cfg = load_project_config(workspace)
     state = load_workspace_state(workspace)
 
@@ -565,11 +599,17 @@ def get_net_config(
     )
     sources["log_dir"] = src or "default"
 
-    # 获取工具路径（环境级配置）
-    default_tshark = "tshark.exe" if sys.platform == "win32" else "tshark"
-    default_capinfos = "capinfos.exe" if sys.platform == "win32" else "capinfos"
-    tshark_exe = resolve_tool_path(local_cfg.get("tshark_exe"), default_tshark)
-    capinfos_exe = resolve_tool_path(local_cfg.get("capinfos_exe"), default_capinfos)
+    # 按需获取工具路径（环境级配置）
+    tshark_exe = ""
+    capinfos_exe = ""
+    if require_tshark or require_capinfos:
+        env_cfg = load_env_config("net")
+        if require_tshark:
+            default_tshark = "tshark.exe" if sys.platform == "win32" else "tshark"
+            tshark_exe, sources["tshark_exe"] = resolve_net_tool(env_cfg, key="tshark_exe", default_name=default_tshark)
+        if require_capinfos:
+            default_capinfos = "capinfos.exe" if sys.platform == "win32" else "capinfos"
+            capinfos_exe, sources["capinfos_exe"] = resolve_net_tool(env_cfg, key="capinfos_exe", default_name=default_capinfos)
 
     config = {
         "interface": interface,
@@ -616,6 +656,18 @@ class ArgumentParser(argparse.ArgumentParser):
 def run_cli(main) -> None:
     try:
         main()
+    except EnvConfigError as exc:
+        if "--json" not in sys.argv[1:]:
+            print(f"错误: {exc.message}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        output_json({
+            "status": "error",
+            "action": Path(sys.argv[0]).stem,
+            "summary": exc.message,
+            "details": exc.details,
+            "error": {"code": exc.code, "message": exc.message},
+        })
+        raise SystemExit(1) from exc
     except (OSError, ValueError) as exc:
         if "--json" not in sys.argv[1:]:
             raise

@@ -1,4 +1,6 @@
 {
-  "tshark_exe": "tshark",
-  "capinfos_exe": "capinfos"
+  "net": {
+    "tshark_exe": "tshark",
+    "capinfos_exe": "capinfos"
+  }
 }

@@ -5,8 +5,11 @@ import subprocess
 import sys
 
 from net_runtime import (
+    EnvConfigError,
     list_network_interfaces,
+    load_env_config,
     parse_tshark_interfaces,
+    resolve_net_tool,
     ArgumentParser,
     run_cli,
     output_json,
@@ -20,7 +23,7 @@ def main():
     parser.add_argument("--filter", default="", help="按关键词筛选接口")
     parser.add_argument("--tshark", action="store_true", help="同时显示 tshark 抓包接口")
     parser.add_argument("--json", action="store_true", dest="output_json", help="JSON 输出")
-    parser.add_argument("--tshark-exe", default="tshark", help="tshark 路径")
+    parser.add_argument("--tshark-exe", default=None, help="tshark 路径")
     args = parser.parse_args()
 
     try:
@@ -54,7 +57,15 @@ def main():
     }
 
     if args.tshark:
-        tshark_ifaces = parse_tshark_interfaces(args.tshark_exe)
+        env_cfg = load_env_config("net")
+        default_tshark = "tshark.exe" if sys.platform == "win32" else "tshark"
+        tshark_exe, _ = resolve_net_tool(
+            env_cfg,
+            key="tshark_exe",
+            default_name=default_tshark,
+            cli_value=args.tshark_exe,
+        )
+        tshark_ifaces = parse_tshark_interfaces(tshark_exe)
         if tshark_ifaces is None:
             result["details"]["tshark_interfaces"] = []
             result["details"]["tshark_note"] = "tshark 不可用或未找到"

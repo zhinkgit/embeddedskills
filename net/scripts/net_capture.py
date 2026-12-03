@@ -84,6 +84,7 @@ def main():
         cli_duration=args.duration,
         cli_capture_filter=args.capture_filter,
         cli_display_filter=args.display_filter,
+        require_tshark=True,
     )
 
     exe = config["tshark_exe"]

@@ -16,6 +16,17 @@ from time import sleep
 from typing import Any
 
 
+from _env_config import (
+    EnvConfig,
+    EnvConfigError,
+    default_user_config_path,
+    load_env_config,
+    resolve_executable,
+    resolve_port_param,
+    resolve_tool,
+)
+
+
 STATE_DIR_NAME = ".embeddedskills"
 STATE_FILE_NAME = Path("state") / "probe-rs.json"
 PROJECT_CONFIG_FILE_NAME = "config.json"
@@ -24,33 +35,6 @@ SKILL_NAME = "probe-rs"
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def default_config_path(script_file: str) -> Path:
-    return Path(script_file).resolve().parents[1] / "config.json"
-
-
-def load_local_config(script_file: str = "") -> dict:
-    if script_file:
-        config_path = default_config_path(script_file)
-    else:
-        import inspect
-
-        frame = inspect.currentframe()
-        if frame and frame.f_back:
-            caller_file = frame.f_back.f_globals.get("__file__", "")
-            if caller_file:
-                config_path = default_config_path(caller_file)
-            else:
-                config_path = Path(__file__).resolve().parents[1] / "config.json"
-        else:
-            config_path = Path(__file__).resolve().parents[1] / "config.json"
-    return load_json_file(config_path)
-
-
-def save_local_config(data: dict, script_file: str = "") -> None:
-    config_path = default_config_path(script_file) if script_file else Path(__file__).resolve().parents[1] / "config.json"
-    save_json_file(config_path, data)
 
 
 def load_project_config(workspace: str | None = None) -> dict:

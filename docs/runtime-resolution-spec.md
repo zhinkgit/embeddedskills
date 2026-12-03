@@ -6,7 +6,7 @@
 
 目标：
 
-- 统一 `CLI / skill/config.json / .embeddedskills/config.json / .embeddedskills/state/<skill>.json / 系统 PATH` 的职责和优先级
+- 统一 `CLI / ~/.embeddedskills/config.json (EMBEDDEDSKILLS_CONFIG) / .embeddedskills/config.json / .embeddedskills/state/<skill>.json / 系统 PATH` 的职责和优先级
 - 明确哪些参数允许从哪些层读取
 - 要求脚本主动探测系统 `PATH`，而不是仅依赖命令执行失败后的被动报错
 - 统一参数来源回显、自动写回和缺失参数处理
@@ -21,21 +21,22 @@
 
 最高优先级。用户本次调用显式提供的参数必须覆盖其他一切来源。
 
-### 2. `skill/config.json`
+### 2. `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 覆写）
 
-本机环境级配置，只存放当前机器相关且不应共享到工程仓库的内容。
+用户/本机环境级配置，统一存放在用户主目录下（不再自动读取 Skill 安装目录内的 `config.json`），采用顶层 `tools` 共享段 + 各 `<skill>` 分段结构（支持可选整数 `schema_version: 1`，拒绝重复键与未知顶层键）。
 
 允许存放：
 
-- 工具可执行文件路径，如 `uv4_exe`、`cmake_exe`、`gdb_exe`
-- 本机探针/抓包工具/串口工具默认路径
-- 本机私有硬件参数，如本机默认探针序列号
+- 共享可执行文件路径（`tools` 段：`cmake`、`uv4`、`unify_builder`、`jlink`、`jlink_gdbserver`、`openocd`、`probe_rs`、`gdb`）
+- 各 Skill 专用工具覆写与本机默认参数（如 `net.tshark_exe`、`terminal.ssh_exe`、`openocd.scripts_dir`、`jlink.serial_no`、本机默认端口）
 
 不应存放：
 
 - 工程路径
 - 芯片型号、Target、board/interface/target
-- 构建 preset、日志目录、产物路径
+- 构建 preset、产物路径
+
+> 若通过 CLI 显式传入 `--config` / `--config-file`，同时兼容分段格式与对应 Skill 的历史平面格式；若显式配置的工具路径/命令不可用，直接报错并定位到配置文件与来源键，不静默回退 `PATH`。
 
 ### 3. `<workspace>/.embeddedskills/config.json`
 
@@ -99,16 +100,17 @@
 统一优先级：
 
 1. CLI 显式参数
-2. `skill/config.json`
-3. 系统 `PATH`
-4. 内建命令名默认值
-5. 报错
+2. `~/.embeddedskills/config.json`（或 `EMBEDDEDSKILLS_CONFIG` / CLI 指定文件）：先查对应 `<skill>` 段，再查顶层 `tools` 段
+3. 系统 `PATH`（主动 `shutil.which` 探测）
+4. 报错
 
 规则：
 
 - 不从 `.embeddedskills/config.json` 读取工具绝对路径
 - 不从 `本 Skill 的状态文件` 回退工具路径
+- 显式配置（CLI 或环境配置文件）指定的路径/命令若不可用，严格报错，不静默回退到系统 `PATH`
 - 若 `PATH` 命中多个候选，优先使用 `shutil.which()` 返回的首个结果
+- 相对工具路径在新分段配置中相对配置文件所在目录解析，仅展开开头 `~`，拒绝 Windows 歧义路径（如 `C:tool.exe`、`\tools\...`）
 
 ### B. 工程/硬件配置参数
 
@@ -138,7 +140,7 @@
 
 规则：
 
-- 不从 `skill/config.json` 读取这类工程真值参数
+- 不从 `~/.embeddedskills/config.json` 读取这类工程真值参数
 - `本 Skill 的状态文件` 仅作为最近一次成功结果的回退
 - 自动发现只能用于“可枚举且歧义可控”的参数，如单一工程、单一串口、单一 CAN 接口
 
@@ -164,28 +166,30 @@
 - 允许从 `本 Skill 的状态文件` 回退上次成功构建产物
 - 工作区搜索必须可解释，优先搜索最近一次构建目录或约定目录，不允许无界递归猜测
 
-### D. 运行时端口/日志/观测参数
+### D. 探针绑定与运行时端口/日志参数
 
 如：
 
+- `serial_no`（J-Link 探针序列号）
 - `gdb_port`
 - `telnet_port`
-- `rtt_port`
+- `rtt_telnet_port`
 - `log_dir`
 - `capture_format`
 
 统一优先级：
 
 1. CLI 显式参数
-2. `.embeddedskills/config.json`
-3. `skill/config.json`
+2. `<workspace>/.embeddedskills/config.json`（工程级可覆盖本机默认值）
+3. `~/.embeddedskills/config.json`（本机环境默认值）
 4. `.embeddedskills/state/<skill>.json`
 5. 内建默认值
 
 规则：
 
-- `log_dir` 属于工程级优先参数，优先取工程配置
-- 端口类参数允许环境级提供机器默认值
+- `log_dir` 属于工程级优先参数，相对路径始终相对 `workspace` 解析
+- 端口类参数与探针绑定在执行 Skill 中允许工程配置覆盖本机默认值；对允许 `0` 的端口（如 `jlink.rtt_telnet_port`、`probe-rs.gdb_port`，以及 OpenOCD 入口不主动连接的副端口），显式 `0` 不视作缺失
+- `workflow` 与各执行 Skill 共享 `~/.embeddedskills/config.json` 中的工具路径解析，但其规划所用的工程级参数（如 `workflow.jlink` / `workflow.openocd` 端口与命令模板）仍独立取自 `.embeddedskills/config.json` 的 `workflow` 段
 
 ## 系统 PATH 主动探测规范
 
@@ -238,14 +242,14 @@
 - `last_observe`
 - 技术上可复用的产物路径
 
-### 不自动写回 `skill/config.json`
+### 不自动写回 `~/.embeddedskills/config.json`
 
-即使工具通过 `PATH` 成功发现，也不自动写回 `skill/config.json`。
+即使工具通过 `PATH` 成功发现，也不自动写回 `~/.embeddedskills/config.json`（全仓不提供 `save_local_config()`）。
 
 原因：
 
-- `skill/config.json` 是本机显式配置，不应被一次临时命中自动污染
-- 如果未来需要持久化 PATH 命中结果，应由用户显式确认
+- `~/.embeddedskills/config.json` 是本机显式配置，不应被一次临时命中自动污染
+- 仅由用户显式维护，或在需要时单独提供配置命令
 
 ## 缺失参数处理
 
@@ -296,4 +300,4 @@
 
 面向用户时，推荐统一表述为：
 
-> 参数优先级按参数类型解析。工程参数优先读取 CLI 和 `.embeddedskills/config.json`，工具路径优先读取 CLI、`skill/config.json` 和系统 `PATH`，运行历史只作为 `本 Skill 的状态文件` 回退来源。
+> 参数优先级按参数类型解析。工程参数优先读取 CLI 和 `.embeddedskills/config.json`，工具路径优先读取 CLI、`~/.embeddedskills/config.json`（Skill 段 → `tools` 段）和系统 `PATH`，探针与端口支持工程配置覆盖本机默认值，运行历史只作为 `本 Skill 的状态文件` 回退来源。

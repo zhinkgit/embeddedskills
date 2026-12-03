@@ -7,7 +7,7 @@ from terminal_hosts import (
     add_host, has_control_characters, parse_hosts, read_lines, resolve_hosts,
     search_hosts, ssh_config_path, validate_host_alias,
 )
-from terminal_runtime import TerminalError, executable, result
+from terminal_runtime import TerminalError, resolve_ssh_tool, result
 
 
 REMOTE_PROBE = r'''set -u
@@ -36,12 +36,10 @@ def parse_probe_output(output: str) -> dict[str, str]:
 
 
 def common_argv(args, program: str, options=()) -> list[str]:
-    local = args.local
     path = getattr(args, "ssh_config", None)
     if path and not path.is_file():
         raise TerminalError("config_not_found", f"SSH 配置不存在：{path}")
-    override = getattr(args, f"{program}_exe", None) or local.get(f"{program}_exe")
-    argv = [executable(program, override)]
+    argv = [resolve_ssh_tool(args, program)]
     if path:
         argv.extend(["-F", str(path)])
     argv.extend(options)
@@ -121,7 +119,7 @@ def transfer(args) -> dict:
     remote = f"{args.alias}:{args.remote}"
     local = str(args.local_path.resolve())
     targets = [local, remote] if args.ssh_action == "upload" else [remote, local]
-    ssh_client = executable("ssh", args.ssh_exe or args.local.get("ssh_exe"))
+    ssh_client = resolve_ssh_tool(args, "ssh")
     options = ["-S", ssh_client]
     if args.recursive:
         options.append("-r")

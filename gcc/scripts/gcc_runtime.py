@@ -15,6 +15,16 @@ from time import sleep
 from typing import Any
 
 
+from _env_config import (
+    EnvConfig,
+    EnvConfigError,
+    default_user_config_path,
+    load_env_config,
+    resolve_executable,
+    resolve_tool,
+)
+
+
 STATE_DIR_NAME = ".embeddedskills"
 STATE_FILE_NAME = Path("state") / "gcc.json"
 PROJECT_CONFIG_FILE_NAME = "config.json"
@@ -25,43 +35,6 @@ SKILL_NAME = "gcc"
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def default_config_path(script_file: str) -> Path:
-    return Path(script_file).resolve().parents[1] / "config.json"
-
-
-def load_local_config(script_file: str | None = None) -> dict:
-    """加载 skill/config.json（环境级配置）
-    
-    路径：当前脚本所在 skill 目录下的 config.json
-    """
-    if script_file is None:
-        # 获取调用者的文件路径
-        import inspect
-        frame = inspect.currentframe()
-        if frame and frame.f_back:
-            script_file = frame.f_back.f_globals.get("__file__", "")
-        if not script_file:
-            return {}
-    config_path = default_config_path(script_file)
-    return load_json_file(config_path)
-
-
-def save_local_config(data: dict, script_file: str | None = None) -> Path | None:
-    """保存环境级配置到 skill/config.json"""
-    if script_file is None:
-        import inspect
-        frame = inspect.currentframe()
-        if frame and frame.f_back:
-            script_file = frame.f_back.f_globals.get("__file__", "")
-        if not script_file:
-            return None
-    config_path = default_config_path(script_file)
-    existing = load_json_file(config_path)
-    existing.update(data)
-    save_json_file(config_path, existing)
-    return config_path
 
 
 def load_project_config(workspace: str | None = None) -> dict:

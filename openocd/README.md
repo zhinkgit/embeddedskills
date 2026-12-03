@@ -23,29 +23,32 @@
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-复制 `config.example.json` 为 `config.json`，根据实际环境修改：
+若 `openocd` 与 `arm-none-eabi-gdb` 已在 `PATH` 中，无需创建环境配置文件。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config` 覆写）：
 
 ```json
 {
-  "exe": "openocd",
-  "scripts_dir": "",
-  "gdb_port": 3333,
-  "telnet_port": 4444,
-  "gdb_exe": "",
-  "operation_mode": 1
+  "tools": {
+    "openocd": "openocd",
+    "gdb": "arm-none-eabi-gdb"
+  },
+  "openocd": {
+    "scripts_dir": "",
+    "gdb_port": 3333,
+    "telnet_port": 4444,
+    "operation_mode": 1
+  }
 }
 ```
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `exe` | 是 | openocd 路径或命令名 |
-| `scripts_dir` | 否 | OpenOCD 配置脚本目录，为空时使用内置路径 |
-| `gdb_port` | 否 | GDB Server 端口，默认 3333 |
-| `telnet_port` | 否 | Telnet 端口，默认 4444 |
-| `gdb_exe` | 否 | arm-none-eabi-gdb 路径，GDB 调试子命令需要 |
-| `operation_mode` | 否 | `1` 直接执行 / `2` 输出风险摘要 / `3` 执行前确认 |
+| `tools.openocd` / `openocd.exe` | 否 | openocd 路径或命令名，默认从 PATH 查找 |
+| `tools.gdb` / `openocd.gdb_exe` | 否 | arm-none-eabi-gdb 路径，GDB 调试子命令需要 |
+| `openocd.scripts_dir` | 否 | OpenOCD 配置脚本目录，为空时使用内置路径 |
+| `openocd.gdb_port` / `openocd.telnet_port` | 否 | 本机默认端口（3333 / 4444，工作区配置可覆盖） |
+| `openocd.operation_mode` | 否 | `>= 3` 时阻止 `raw` 命令直接执行 |
 
 ### 工程级配置（.embeddedskills/config.json）
 
@@ -66,7 +69,7 @@ board/interface/target 等工程参数统一在工作区的 `.embeddedskills/con
 }
 ```
 
-工程参数依次读取 CLI、工程配置和本 Skill 的状态。工具路径依次读取 CLI、本机配置和 PATH。
+工程参数依次读取 CLI、工程配置和本 Skill 的状态；工具路径依次读取 CLI、`~/.embeddedskills/config.json`（`openocd` 段 → `tools` 段）和 `PATH`；端口允许工程配置覆盖本机默认值。
 
 成功执行后，确认过的参数会自动写回工程配置。
 

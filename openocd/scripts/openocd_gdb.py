@@ -14,22 +14,22 @@ from shutil import which
 
 from openocd_gdb_common import build_gdb_commands, parse_gdb_output, run_gdb_commands  # noqa: E402
 from openocd_runtime import (  # noqa: E402
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
     make_timing,
-    normalize_path,
     now_iso,
     output_json,
     parameter_context,
     resolve_param,
+    resolve_port_param,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -324,8 +324,6 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    config = load_json_file(config_path)
     state = load_workspace_state(str(workspace))
     state_lookup = _state_lookup(state)
     project_config = load_project_config(str(workspace))
@@ -334,12 +332,17 @@ def main() -> None:
     oc_params = resolve_openocd_params(args, project_config, state_lookup)
 
     parameter_sources: dict[str, str] = {}
+    config_path: str | None = None
     try:
-        exe, parameter_sources["exe"] = resolve_param(
-            "exe",
-            args.exe,
-            config=config,
-            config_keys=["exe"],
+        env_cfg = load_env_config("openocd", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        config = env_cfg.section
+
+        exe, parameter_sources["exe"] = resolve_tool(
+            env_cfg,
+            tool_key="openocd",
+            backend_skill="openocd",
+            cli_value=args.exe,
             required=True,
         )
 
@@ -363,30 +366,33 @@ def main() -> None:
             state_record=state_lookup,
             state_keys=["search"],
         )
-        gdb_port, parameter_sources["gdb_port"] = resolve_param(
-            "gdb_port",
-            args.gdb_port,
-            config=config,
-            config_keys=["gdb_port"],
+        gdb_port, parameter_sources["gdb_port"] = resolve_port_param(
+            cli_value=args.gdb_port,
+            project_config=project_config,
+            env_cfg=env_cfg,
+            key="gdb_port",
+            default=3333,
+            allow_zero=False,
             state_record=state_lookup,
-            state_keys=["gdb_port"],
         )
-        telnet_port, parameter_sources["telnet_port"] = resolve_param(
-            "telnet_port",
-            args.telnet_port,
-            config=config,
-            config_keys=["telnet_port"],
+        telnet_port, parameter_sources["telnet_port"] = resolve_port_param(
+            cli_value=args.telnet_port,
+            project_config=project_config,
+            env_cfg=env_cfg,
+            key="telnet_port",
+            default=4444,
+            allow_zero=True,
             state_record=state_lookup,
-            state_keys=["telnet_port"],
         )
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action=getattr(args, "command", "server"),
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(provider="openocd", workspace=str(workspace), parameter_sources=parameter_sources, config_path=config_path),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -416,20 +422,13 @@ def main() -> None:
     elf_file = None
     if args.command != "server":
         try:
-            gdb_exe, parameter_sources["gdb_exe"] = resolve_param(
-                "gdb_exe",
-                args.gdb_exe,
-                config=config,
-                config_keys=["gdb_exe"],
-                normalize_as_path=True,
+            gdb_exe, parameter_sources["gdb_exe"] = resolve_tool(
+                env_cfg,
+                tool_key="gdb",
+                backend_skill="openocd",
+                cli_value=args.gdb_exe,
+                required=True,
             )
-            if is_missing(gdb_exe):
-                discovered = which("arm-none-eabi-gdb") or which("arm-none-eabi-gdb.exe")
-                if discovered:
-                    gdb_exe = normalize_path(discovered)
-                    parameter_sources["gdb_exe"] = "path"
-            if is_missing(gdb_exe):
-                raise ValueError("缺少必要参数: gdb_exe")
             elf_file, parameter_sources["elf"] = resolve_param(
                 "elf",
                 args.elf,
@@ -441,13 +440,14 @@ def main() -> None:
             if not is_missing(elf_file):
                 elf_file = str((workspace / Path(str(elf_file)).expanduser()).resolve())
         except ValueError as exc:
+            err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
             result = make_result(
                 status="error",
                 action=args.command,
                 summary=str(exc),
-                details={},
+                details=exc.details if isinstance(exc, EnvConfigError) else {},
                 context=parameter_context(provider="openocd", workspace=str(workspace), parameter_sources=parameter_sources, config_path=config_path),
-                error={"code": "missing_param", "message": str(exc)},
+                error={"code": err_code, "message": str(exc)},
                 timing=make_timing(started_at, (time.time() - started_ts) * 1000),
             )
             if args.as_json:
@@ -481,14 +481,14 @@ def main() -> None:
         search=search or "",
         adapter_speed=str(adapter_speed or ""),
         transport=transport or "",
-        gdb_port=int(gdb_port or 3333),
-        telnet_port=int(telnet_port or 4444),
+        gdb_port=gdb_port,
+        telnet_port=telnet_port,
     )
 
     proc: subprocess.Popen | None = None
     try:
         proc = start_openocd_server(cmd)
-        ready, errors = wait_server_ready(proc, int(gdb_port or 3333))
+        ready, errors = wait_server_ready(proc, gdb_port)
         if not ready:
             message = "; ".join(errors) if errors else "GDB Server 启动失败或超时"
             result = make_result(
@@ -518,8 +518,8 @@ def main() -> None:
                     "search": search or "",
                     "adapter_speed": adapter_speed or "",
                     "transport": transport or "",
-                    "gdb_port": int(gdb_port or 3333),
-                    "telnet_port": int(telnet_port or 4444),
+                    "gdb_port": gdb_port,
+                    "telnet_port": telnet_port,
                 },
                 str(workspace),
             )
@@ -528,8 +528,8 @@ def main() -> None:
                 action="server",
                 summary=_summary("server", {}),
                 details={
-                    "gdb_port": int(gdb_port or 3333),
-                    "telnet_port": int(telnet_port or 4444),
+                    "gdb_port": gdb_port,
+                    "telnet_port": telnet_port,
                     "pid": proc.pid,
                     "connect_cmd": f"arm-none-eabi-gdb -ex 'target remote localhost:{int(gdb_port or 3333)}'",
                     "warnings": errors,
@@ -599,8 +599,8 @@ def main() -> None:
                     "search": search or "",
                     "adapter_speed": adapter_speed or "",
                     "transport": transport or "",
-                    "gdb_port": int(gdb_port or 3333),
-                    "telnet_port": int(telnet_port or 4444),
+                    "gdb_port": gdb_port,
+                    "telnet_port": telnet_port,
                     "debug_file": elf_file or "",
                     "artifacts": artifacts,
                 },
@@ -619,8 +619,8 @@ def main() -> None:
                 action=args.command,
                 summary=_summary(args.command, parsed),
                 details={
-                    "gdb_port": int(gdb_port or 3333),
-                    "telnet_port": int(telnet_port or 4444),
+                    "gdb_port": gdb_port,
+                    "telnet_port": telnet_port,
                     "commands": gdb_commands,
                     "output": parsed.get("output", ""),
                     "returncode": gdb_result.get("returncode", 0),

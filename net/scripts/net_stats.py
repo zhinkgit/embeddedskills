@@ -152,6 +152,7 @@ def main():
         cli_interface=args.interface,
         cli_duration=args.duration,
         cli_display_filter=args.display_filter,
+        require_tshark=True,
     )
 
     exe = config["tshark_exe"]

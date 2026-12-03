@@ -11,6 +11,17 @@ from urllib.parse import unquote, urlsplit
 FRONTMATTER_PATTERN = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 SKIP_DIRECTORIES = {".git", ".venv", "__pycache__", "dist"}
+ENV_CONFIG_CONSUMERS = (
+    "eide",
+    "gcc",
+    "jlink",
+    "keil",
+    "net",
+    "openocd",
+    "probe-rs",
+    "terminal",
+    "workflow",
+)
 
 
 def repository_root() -> Path:
@@ -171,6 +182,33 @@ def check_i18n_entrypoints(root: Path) -> list[str]:
     return errors
 
 
+def check_shared_env_config(
+    root: Path,
+    consumers: tuple[str, ...] = ENV_CONFIG_CONSUMERS,
+) -> list[str]:
+    errors: list[str] = []
+    present = [name for name in consumers if (root / name).is_dir()]
+    if not present:
+        return errors
+
+    reference_name: str | None = None
+    reference_content: str | None = None
+    for name in present:
+        helper_path = root / name / "scripts" / "_env_config.py"
+        if not helper_path.is_file():
+            errors.append(f"{name}/scripts/_env_config.py: missing shared environment config helper")
+            continue
+        content = helper_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if reference_content is None:
+            reference_name = name
+            reference_content = content
+        elif content != reference_content:
+            errors.append(
+                f"{name}/scripts/_env_config.py: differs from {reference_name}/scripts/_env_config.py"
+            )
+    return errors
+
+
 def run_checks(root: Path) -> list[str]:
     errors: list[str] = []
     checks = [
@@ -179,6 +217,7 @@ def run_checks(root: Path) -> list[str]:
         check_json,
         check_markdown_links,
         check_i18n_entrypoints,
+        check_shared_env_config,
     ]
     for check in checks:
         current = check(root)

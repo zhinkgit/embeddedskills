@@ -12,7 +12,7 @@ argument-hint: "[list|info|flash|erase|reset|read-mem|write-mem|attach|run|gdb|r
 
 本 skill 提供 `probe-rs` CLI 的结构化包装，覆盖探针发现、目标信息、烧录、复位、内存读写、one-shot GDB 调试和 RTT 日志读取。
 
-Windows 下优先使用 `py -3` 调用脚本；若 `arm-none-eabi-gdb` 已在 `PATH` 中，`gdb` 子命令可自动发现，不强依赖 skill `config.json`。
+Windows 下优先使用 `py -3` 调用脚本；若 `probe-rs` 与 `arm-none-eabi-gdb` 已在 `PATH` 中，无需创建环境配置文件。
 
 ## 运行依赖
 
@@ -20,25 +20,25 @@ Windows 或 Linux，Python 3.10+ 和 probe-rs CLI。源码调试需要对应的 
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-如需覆写本机工具路径或端口，可在 skill 目录下复制 `config.example.json` 为 `config.json`（工具已在 PATH 时可省略）：
+如需覆写本机工具路径或默认 GDB 端口，可参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（工具已在 PATH 时可省略；支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config` 覆写）：
 
 ```json
 {
-  "exe": "probe-rs",
-  "gdb_exe": "C:\\Program Files\\Arm\\GNU Toolchain mingw-w64-x86_64-arm-none-eabi\\bin\\arm-none-eabi-gdb.exe",
-  "gdb_port": 3333,
-  "dap_port": 50000,
-  "operation_mode": 1
+  "tools": {
+    "probe_rs": "probe-rs",
+    "gdb": "arm-none-eabi-gdb"
+  },
+  "probe-rs": {
+    "gdb_port": 3333
+  }
 }
 ```
 
-- `exe`：`probe-rs` 可执行文件路径或命令名
-- `gdb_exe`：`arm-none-eabi-gdb` 路径，`gdb` 子命令需要
-- `gdb_port`：默认 GDB 端口
-- `dap_port`：预留给交互式 DAP 会话
-- `operation_mode`：`1` 直接执行 / `2` 输出风险摘要但不阻塞 / `3` 执行前确认
+- `tools.probe_rs`（或 `probe-rs.exe`）：`probe-rs` 可执行文件路径或命令名
+- `tools.gdb`（或 `probe-rs.gdb_exe`）：`arm-none-eabi-gdb` 路径，`gdb` 子命令需要
+- `probe-rs.gdb_port`：本机默认 GDB 端口（设为 `0` 表示自动分配空闲端口；工作区 `.embeddedskills/config.json` 可覆盖）
 
 ### 工程级配置（.embeddedskills/config.json）
 
@@ -60,9 +60,9 @@ Windows 或 Linux，Python 3.10+ 和 probe-rs CLI。源码调试需要对应的 
 - `speed`：调试速率 kHz
 - `connect_under_reset`：连接时是否保持 reset
 
-工程参数依次读取 CLI、工程配置和本 Skill 的状态。工具路径依次读取 CLI、本机配置和 PATH。
+工程参数依次读取 CLI、工程配置和本 Skill 的状态；工具路径依次读取 CLI、`~/.embeddedskills/config.json`（`probe-rs` 段 → `tools` 段）和 `PATH`；`gdb_port` 允许工程配置覆盖本机默认值。
 
-各层职责：skill `config.json` 提供工具路径与端口等环境级常量；`.embeddedskills/config.json` 提供芯片、协议等工程级参数；CLI 参数在单次调用中覆盖一切。
+各层职责：`~/.embeddedskills/config.json` 提供本机工具路径与默认端口；`.embeddedskills/config.json` 提供芯片、协议、探针及工程级端口覆写；CLI 参数在单次调用中覆盖一切。
 
 ## 子命令
 

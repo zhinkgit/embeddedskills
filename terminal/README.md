@@ -45,4 +45,4 @@ python scripts/terminal.py --json ssh tunnel stop --name debug
 
 SSH 主机清单使用 `~/.ssh/config`。全局 `--ssh-config FILE` 可选另一份配置。执行连接时使用 OpenSSH 对所选配置和跳板机的解析。主机清单查找读取该配置文件中直接声明的 Host。应用主机配置或开启隧道前应确定用户授权的目标。只读探测入口关闭任意 ProxyCommand。连接默认仅使用非交互认证和已信任的主机密钥。
 
-`config.example.json` 可复制为 Skill 目录下的 `config.json`，用于指定本机 `ssh_exe` 和 `scp_exe`。CLI 可覆盖这两项。运行状态存放于指定工作区。
+如需指定本机 `ssh_exe` 或 `scp_exe`，可参考 `config.example.json` 将 `terminal` 段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 环境变量覆写，CLI 可覆盖这两项）。仅 SSH 命令按需读取环境配置，本地进程和串口会话不受影响；运行状态存放于指定工作区。

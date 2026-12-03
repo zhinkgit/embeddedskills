@@ -14,7 +14,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from jlink_runtime import (
-    load_local_config,
+    EnvConfigError,
+    load_env_config,
     load_project_config,
     save_project_config,
     load_workspace_state,
@@ -22,8 +23,7 @@ from jlink_runtime import (
     update_state_entry,
     workspace_root,
     normalize_path,
-    resolve_command_path,
-    resolve_tool_path,
+    resolve_tool,
     hidden_subprocess_kwargs,
     is_missing,
     ArgumentParser,
@@ -367,11 +367,13 @@ def resolve_device_params(args):
     """解析 exe/device/interface/speed/serial_no 参数。
 
     优先级:
-    - exe / serial_no: CLI > 环境级配置 > PATH
+    - exe: CLI > jlink.exe > tools.jlink > PATH
+    - serial_no: CLI > 工程配置 > 环境级配置 > .embeddedskills/state/jlink.json
     - device / interface / speed: CLI > 工程配置 > .embeddedskills/state/jlink.json > 默认值
     """
     workspace = workspace_root(args.workspace)
-    local_config = load_local_config(__file__)
+    env_cfg = load_env_config("jlink")
+    local_config = env_cfg.section
     project_config = load_project_config(str(workspace))
     state = load_workspace_state(str(workspace))
 
@@ -415,26 +417,27 @@ def resolve_device_params(args):
         speed = "4000"
         speed_source = "default"
 
-    # exe: CLI > 环境级配置 > PATH
-    exe = args.exe
-    exe_source = "cli"
-    if is_missing(exe):
-        exe = local_config.get("exe", "")
-        exe_source = "config" if not is_missing(exe) else ""
-    if is_missing(exe):
-        exe, exe_source = resolve_tool_path(["JLink.exe", "JLinkExe"])
-    if not is_missing(exe):
-        exe = resolve_command_path(str(exe), workspace)
+    # exe: CLI > jlink.exe > tools.jlink > PATH
+    exe, exe_source = resolve_tool(
+        env_cfg,
+        tool_key="jlink",
+        backend_skill="jlink",
+        cli_value=args.exe or None,
+        required=True,
+    )
 
-    # serial_no: CLI > 环境级配置 > state
+    # serial_no: CLI > 工程配置 > 环境级配置 > state
     serial_no = args.serial_no
-    serial_no_source = "cli"
+    serial_no_source = "cli" if not is_missing(serial_no) else ""
+    if is_missing(serial_no):
+        serial_no = project_config.get("serial_no", "")
+        serial_no_source = "project_config:serial_no" if not is_missing(serial_no) else ""
     if is_missing(serial_no):
         serial_no = local_config.get("serial_no", "")
-        serial_no_source = "config" if not is_missing(serial_no) else ""
+        serial_no_source = env_cfg.source_label("jlink", "serial_no") if not is_missing(serial_no) else ""
     if is_missing(serial_no):
         serial_no = last_flash.get("serial_no") or last_debug.get("serial_no") or ""
-        serial_no_source = "state" if not is_missing(serial_no) else ""
+        serial_no_source = "state:serial_no" if not is_missing(serial_no) else ""
 
     return {
         "exe": exe,
@@ -447,6 +450,7 @@ def resolve_device_params(args):
         "speed_source": speed_source,
         "serial_no": serial_no,
         "serial_no_source": serial_no_source,
+        "config_path": str(env_cfg.config_path) if env_cfg.config_path else None,
     }
 
 
@@ -471,7 +475,20 @@ def main():
     args = parser.parse_args()
 
     # 解析参数
-    params = resolve_device_params(args)
+    try:
+        params = resolve_device_params(args)
+    except EnvConfigError as exc:
+        result = {
+            "status": "error", "action": args.action,
+            "summary": exc.message,
+            "details": exc.details,
+            "error": {"code": exc.code, "message": exc.message},
+        }
+        if args.as_json:
+            output_json(result)
+        else:
+            print(f"错误: {exc.message}", file=sys.stderr)
+        sys.exit(1)
     workspace = workspace_root(args.workspace)
 
     # 检查 device 是否已提供

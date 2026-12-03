@@ -12,22 +12,21 @@ from pathlib import Path
 
 
 from gcc_runtime import (  # noqa: E402
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
     make_timing,
-    normalize_path,
     now_iso,
     output_json,
     parameter_context,
     resolve_param,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -372,7 +371,7 @@ def main() -> None:
     parser.add_argument("--project", default=None, help="工程根目录")
     parser.add_argument("--preset", default=None, help="CMake preset 名称")
     parser.add_argument("--log-dir", default=None, help="日志输出目录")
-    parser.add_argument("--config", default=None, help="skill config.json 路径")
+    parser.add_argument("--config", default=None, help="环境配置文件路径（默认读取 ~/.embeddedskills/config.json）")
     parser.add_argument("--workspace", default=None, help="workspace 根目录，默认当前目录")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -380,33 +379,28 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    
-    # 加载三层配置：环境级、工程级、状态
-    local_config = load_local_config(__file__)
+
     project_config = load_project_config(str(workspace))
     state = load_workspace_state(str(workspace))
     last_build = get_state_entry(state, "last_build")
 
     parameter_sources: dict[str, str] = {}
+    config_path_str: str | None = None
     try:
-        # cmake_exe: CLI > 环境级配置 > PATH 默认值(cmake)
-        cmake_exe, parameter_sources["cmake"] = resolve_param(
-            "cmake",
-            args.cmake,
-            config=local_config,
-            config_keys=["cmake_exe"],
+        env_cfg = load_env_config("gcc", cli_config=args.config)
+        config_path_str = str(env_cfg.config_path) if env_cfg.config_path else None
+        local_config = env_cfg.section
+
+        # cmake_exe: CLI > gcc.cmake_exe > tools.cmake > PATH
+        cmake_exe, parameter_sources["cmake"] = resolve_tool(
+            env_cfg,
+            tool_key="cmake",
+            backend_skill="gcc",
+            cli_value=args.cmake,
+            required=True,
+            which_fn=shutil.which,
         )
-        if is_missing(cmake_exe):
-            for candidate in ("cmake.exe", "cmake"):
-                resolved = shutil.which(candidate)
-                if resolved:
-                    cmake_exe = normalize_path(resolved)
-                    parameter_sources["cmake"] = f"path:{candidate}"
-                    break
-        if is_missing(cmake_exe):
-            cmake_exe = "cmake"
-            parameter_sources["cmake"] = "default:cmake"
-        
+
         # project: CLI > 工程级配置 > 本技能状态文件 > 必需
         project, parameter_sources["project"] = resolve_param(
             "project",
@@ -424,7 +418,7 @@ def main() -> None:
             parameter_sources["project"] = "state:project"
         if is_missing(project):
             raise ValueError("缺少必要参数: project")
-        
+
         # preset: CLI > 工程级配置 > 本技能状态文件 > 必需
         preset, parameter_sources["preset"] = resolve_param(
             "preset",
@@ -440,7 +434,7 @@ def main() -> None:
             parameter_sources["preset"] = "state:preset"
         if is_missing(preset):
             raise ValueError("缺少必要参数: preset")
-        
+
         # log_dir: CLI > 工程级配置 > 环境级配置 > 默认值(.embeddedskills/build)
         log_dir_raw = args.log_dir or project_config.get("log_dir") or local_config.get("log_dir")
         log_dir = _resolve_workspace_path(workspace, log_dir_raw, ".embeddedskills/build")
@@ -449,21 +443,23 @@ def main() -> None:
         elif project_config.get("log_dir"):
             parameter_sources["log_dir"] = "project_config:log_dir"
         elif local_config.get("log_dir"):
-            parameter_sources["log_dir"] = "config:log_dir"
+            parameter_sources["log_dir"] = env_cfg.source_label("gcc", "log_dir")
         else:
             parameter_sources["log_dir"] = "default"
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action=args.action,
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(
                 provider="gcc",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -491,6 +487,7 @@ def main() -> None:
                 provider="gcc",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
             metrics=raw_result.get("metrics", {}),
             error=raw_result["error"],
@@ -549,6 +546,7 @@ def main() -> None:
                 provider="gcc",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
             artifacts=artifacts,
             metrics=metrics,

@@ -13,24 +13,21 @@ from pathlib import Path
 
 
 from jlink_runtime import (  # noqa: E402
-    default_config_path,
+    EnvConfigError,
     emit_stream_record,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
     make_timing,
-    normalize_path,
     now_iso,
     output_json,
     parameter_context,
-    resolve_command_path,
-    resolve_param,
-    resolve_tool_path,
+    resolve_port_param,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -221,7 +218,7 @@ def main() -> None:
     parser.add_argument("--channel", type=int, default=0, help="RTT 通道")
     parser.add_argument("--rtt-port", type=int, default=None, help="RTT Telnet 端口")
     parser.add_argument("--duration", type=float, default=0, help="读取时长(秒)，0=持续运行")
-    parser.add_argument("--config", default=None, help="skill config.json 路径")
+    parser.add_argument("--config", default=None, help="环境配置文件路径（默认读取 ~/.embeddedskills/config.json）")
     parser.add_argument("--workspace", default=None, help="workspace 根目录，默认当前目录")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -229,8 +226,6 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    config = load_json_file(config_path)
     state = load_workspace_state(str(workspace))
     state_lookup = _state_lookup(state)
     project_config = load_project_config(str(workspace))
@@ -239,70 +234,70 @@ def main() -> None:
     dev_params = resolve_device_params(args, project_config, state_lookup)
 
     parameter_sources: dict[str, str] = {}
+    config_path: str | None = None
     try:
+        env_cfg = load_env_config("jlink", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        config = env_cfg.section
+
         # device 从工程配置或 state 解析
         device = dev_params["device"]
         parameter_sources["device"] = dev_params["device_source"]
         if is_missing(device):
             raise ValueError("缺少必要参数: device")
 
-        gdbserver_exe, parameter_sources["gdbserver_exe"] = resolve_param(
-            "gdbserver_exe",
-            args.gdbserver_exe,
-            config=config,
-            config_keys=["gdbserver_exe"],
-            required=False,
+        gdbserver_exe, parameter_sources["gdbserver_exe"] = resolve_tool(
+            env_cfg,
+            tool_key="jlink_gdbserver",
+            backend_skill="jlink",
+            cli_value=args.gdbserver_exe,
+            required=True,
         )
-        if not is_missing(gdbserver_exe):
-            gdbserver_exe = resolve_command_path(str(gdbserver_exe), workspace)
-        else:
-            gdbserver_exe, parameter_sources["gdbserver_exe"] = resolve_tool_path(
-                ["JLinkGDBServerCL.exe", "JLinkGDBServerCLExe"]
-            )
-        if is_missing(gdbserver_exe):
-            raise ValueError("缺少必要参数: gdbserver_exe")
 
-        rtt_exe, parameter_sources["rtt_exe"] = resolve_param(
-            "rtt_exe",
-            args.rtt_exe,
-            config=config,
-            config_keys=["rtt_exe"],
-            required=False,
+        rtt_exe, parameter_sources["rtt_exe"] = resolve_tool(
+            env_cfg,
+            backend_skill="jlink",
+            backend_keys=("rtt_exe",),
+            cli_value=args.rtt_exe,
+            default_candidates=("JLinkRTTClient.exe", "JLinkRTTClient"),
+            required=True,
         )
-        if not is_missing(rtt_exe):
-            rtt_exe = resolve_command_path(str(rtt_exe), workspace)
-        else:
-            rtt_exe, parameter_sources["rtt_exe"] = resolve_tool_path(
-                ["JLinkRTTClient.exe", "JLinkRTTClient"]
-            )
-        if is_missing(rtt_exe):
-            raise ValueError("缺少必要参数: rtt_exe")
         interface = dev_params["interface"]
         parameter_sources["interface"] = dev_params["interface_source"]
         speed = dev_params["speed"]
         parameter_sources["speed"] = dev_params["speed_source"]
-        serial_no, parameter_sources["serial_no"] = resolve_param(
-            "serial_no",
-            args.serial_no,
-            config=config,
-            config_keys=["serial_no"],
-            state_record=state_lookup,
-            state_keys=["serial_no"],
-        )
-        rtt_port, parameter_sources["rtt_port"] = resolve_param(
-            "rtt_port",
-            args.rtt_port,
-            config=config,
-            config_keys=["rtt_telnet_port"],
+        # serial_no: CLI > 工程配置 > 环境级配置 > state
+        serial_no = args.serial_no
+        if not is_missing(serial_no):
+            parameter_sources["serial_no"] = "cli"
+        elif not is_missing(project_config.get("serial_no")):
+            serial_no = project_config.get("serial_no")
+            parameter_sources["serial_no"] = "project_config:serial_no"
+        elif not is_missing(config.get("serial_no")):
+            serial_no = config.get("serial_no")
+            parameter_sources["serial_no"] = env_cfg.source_label("jlink", "serial_no")
+        elif not is_missing(state_lookup.get("serial_no")):
+            serial_no = state_lookup.get("serial_no")
+            parameter_sources["serial_no"] = "state:serial_no"
+        else:
+            serial_no = ""
+        rtt_port, parameter_sources["rtt_port"] = resolve_port_param(
+            cli_value=args.rtt_port,
+            project_config=project_config,
+            env_cfg=env_cfg,
+            key="rtt_telnet_port",
+            default=0,
+            allow_zero=True,
         )
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action="rtt",
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(provider="jlink", workspace=str(workspace), parameter_sources=parameter_sources, config_path=config_path),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -345,7 +340,7 @@ def main() -> None:
             print(f"错误: {message}", file=sys.stderr)
         sys.exit(1)
 
-    rtt_port_value = int(rtt_port or 19021)
+    rtt_port_value = int(rtt_port)
     procs: list[subprocess.Popen] = []
     try:
         if not args.as_json:

@@ -22,31 +22,34 @@ Windows 或 Linux，Python 3.10+、OpenOCD、目标和适配器配置。源码�
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创建）包含环境级配置（工具路径、端口号等），工具未加入 PATH 时可在此配置 `exe`：
+若 `openocd` 与 `arm-none-eabi-gdb` 已在 `PATH` 中，无需创建环境配置文件。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config` 覆写）：
 
 ```json
 {
-  "exe": "openocd",
-  "scripts_dir": "",
-  "gdb_port": 3333,
-  "telnet_port": 4444,
-  "gdb_exe": "",
-  "operation_mode": 1
+  "tools": {
+    "openocd": "openocd",
+    "gdb": "arm-none-eabi-gdb"
+  },
+  "openocd": {
+    "scripts_dir": "",
+    "gdb_port": 3333,
+    "telnet_port": 4444,
+    "operation_mode": 1
+  }
 }
 ```
 
-- `exe`：openocd.exe 路径或命令名（必填）
-- `scripts_dir`：OpenOCD 配置脚本目录，为空时使用 OpenOCD 内置路径
-- `gdb_port`：GDB Server 端口，默认 3333
-- `telnet_port`：Telnet 端口，默认 4444
-- `gdb_exe`：arm-none-eabi-gdb 路径，GDB 调试子命令（run/backtrace/locals）需要
-- `operation_mode`：`1` 直接执行 / `2` 输出风险摘要但不阻塞 / `3` 执行前确认
+- `tools.openocd`（或 `openocd.exe`）：openocd 路径或命令名，默认从 PATH 查找
+- `tools.gdb`（或 `openocd.gdb_exe`）：arm-none-eabi-gdb 路径，GDB 调试子命令需要
+- `openocd.scripts_dir`：OpenOCD 配置脚本目录，为空时使用内置路径
+- `openocd.gdb_port` / `openocd.telnet_port`：本机默认端口（默认 3333 / 4444，工作区 `.embeddedskills/config.json` 可覆盖）
+- `openocd.operation_mode`：`>= 3` 时阻止 `raw` 命令直接执行
 
 ### 工程级配置（.embeddedskills/config.json）
 
-board/interface/target 等工程参数统一在工作区的 `.embeddedskills/config.json` 中管理：
+board/interface/target 等工程参数（以及可选的工程级 `gdb_port` / `telnet_port`）统一在工作区的 `.embeddedskills/config.json` 中管理：
 
 ```json
 {
@@ -70,7 +73,7 @@ board/interface/target 等工程参数统一在工作区的 `.embeddedskills/con
 - `transport`：传输协议（swd/jtag）
 - `tpiu_name` / `traceclk` / `pin_freq`：ITM/SWO 观测所需的 TPIU 参数
 
-工程参数依次读取 CLI、工程配置和本 Skill 的状态。工具路径依次读取 CLI、本机配置和 PATH。
+工程参数依次读取 CLI、工程配置和本 Skill 的状态；工具路径依次读取 CLI、`~/.embeddedskills/config.json`（`openocd` 段 → `tools` 段）和 `PATH`；端口允许工程配置覆盖本机默认值。
 
 成功执行后，确认过的参数会自动写回工程配置。
 
@@ -119,16 +122,14 @@ board/interface/target 等工程参数统一在工作区的 `.embeddedskills/con
 
 ## 执行流程
 
-1. 读取 `skill/config.json`，确认 `exe` 路径有效
-2. 读取 `.embeddedskills/config.json` 获取工程级配置（board/interface/target 等）
+1. 工具路径按 `CLI → ~/.embeddedskills/config.json (openocd 段 → tools 段) → PATH` 自动解析
+2. 读取 `.embeddedskills/config.json` 获取工程级配置（board/interface/target 及可选端口）
 3. 读取 `.embeddedskills/state/openocd.json` 获取历史状态
-4. 工程参数依次读取 CLI、工程配置和本 Skill 的状态。工具路径依次读取 CLI、本机配置和 PATH。
-5. 已知 `board` 时优先使用 `-f board/*.cfg`，否则组合 `-f interface/*.cfg -f target/*.cfg`
-6. `board`、`interface`、`target` 同时缺失时，不自动拼接组合，直接要求用户补充
-7. 按 `operation_mode` 决定是否需要确认后执行
-8. 根据子命令调用对应脚本
-9. 统一解析输出中的 `Info`、`Error` 和就绪日志，返回结构化结果
-10. 成功执行后，将确认过的参数写回 `.embeddedskills/config.json`
+4. 已知 `board` 时优先使用 `-f board/*.cfg`，否则组合 `-f interface/*.cfg -f target/*.cfg`
+5. `board`、`interface`、`target` 同时缺失时，不自动拼接组合，直接要求用户补充
+6. `raw` 命令受 `openocd.operation_mode >= 3` 门禁保护
+7. 根据子命令调用对应脚本，统一解析输出中的 `Info`、`Error` 和就绪日志
+8. 成功执行后，将确认过的参数写回 `.embeddedskills/config.json`
 
 ## 脚本调用
 

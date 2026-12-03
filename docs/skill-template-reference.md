@@ -11,7 +11,7 @@
 共同读取这几层运行环境：
 
 1. CLI 显式参数
-2. `skill/config.json`
+2. `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 覆写，通过包内 `_env_config.py` 读取）
 3. `<workspace>/.embeddedskills/config.json`
 4. `<workspace>/.embeddedskills/state/<skill>.json`
 5. 系统 `PATH`
@@ -19,16 +19,17 @@
 
 其中：
 
-- 工具路径优先走 `CLI > skill/config.json > PATH > 默认命令名`
+- 工具路径优先走 `CLI > ~/.embeddedskills/config.json (<skill> 段 → tools 段) > PATH`（显式配置失效直接报错）
 - 工程参数优先走 `CLI > .embeddedskills/config.json > 本 Skill 的状态文件 > 默认值/报错`
+- 探针绑定与端口优先走 `CLI > .embeddedskills/config.json > ~/.embeddedskills/config.json > 状态/默认值`
 - 产物路径优先走 `CLI > .embeddedskills/config.json > 本 Skill 的状态文件 > 默认值/报错`
 
 ### 1.2 统一 runtime 层
 
-大多数 skill 都有一个 `*_runtime.py`，负责：
+消费环境配置的 skill 复用同源的 `scripts/_env_config.py`（由 `repo_checks.py` 校验跨包一致），配合 `*_runtime.py`（或单文件只读入口如 `workflow.py`）负责：
 
-- 读写环境级配置
-- 读写工程级配置
+- 只读加载用户级环境配置（绝不自动写回本机环境文件）
+- 读写工程级配置（只读工具如 `workflow` 除外）
 - 读写状态文件
 - 标准化路径
 - 统一结果输出
@@ -37,7 +38,7 @@
 
 典型公共函数：
 
-- `load_local_config`
+- `load_env_config` / `resolve_tool` / `resolve_port_param`
 - `load_project_config`
 - `save_project_config`
 - `load_workspace_state`
@@ -156,6 +157,9 @@ from pathlib import Path
 from typing import Any
 
 
+from _env_config import EnvConfigError, load_env_config, resolve_port_param, resolve_tool
+
+
 STATE_DIR_NAME = ".embeddedskills"
 STATE_FILE_NAME = Path("state") / "your-skill.json"
 PROJECT_CONFIG_FILE_NAME = "config.json"
@@ -168,10 +172,6 @@ def now_iso() -> str:
 
 def is_missing(value: Any) -> bool:
     return value is None or value == ""
-
-
-def default_config_path(script_file: str) -> Path:
-    return Path(script_file).resolve().parents[1] / "config.json"
 
 
 def load_json_file(path: str | Path) -> dict:
@@ -200,12 +200,6 @@ def normalize_path(value: str | None) -> str:
     if is_missing(value):
         return ""
     return str(Path(str(value)).expanduser().resolve())
-
-
-def load_local_config(script_file: str | None = None) -> dict:
-    if not script_file:
-        return {}
-    return load_json_file(default_config_path(script_file))
 
 
 def load_project_config(workspace: str | None = None) -> dict:
@@ -404,6 +398,10 @@ def parameter_context(*, provider: str, workspace: str | None = None, parameter_
     if not is_missing(config_path):
         context["config_path"] = normalize_path(str(config_path))
     return context
+
+
+def output_json(data: dict, *, indent: int | None = 2) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=indent), flush=True)
 ```
 
 ---
@@ -421,10 +419,9 @@ import time
 from pathlib import Path
 
 from your_skill_runtime import (
-    default_config_path,
+    EnvConfigError,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
@@ -436,7 +433,7 @@ from your_skill_runtime import (
     resolve_artifact_param,
     resolve_project_param,
     resolve_runtime_param,
-    resolve_tool_param,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -455,34 +452,36 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    local_config = load_json_file(config_path)
     project_config = load_project_config(str(workspace))
     state = load_workspace_state(str(workspace))
 
     parameter_sources: dict[str, str] = {}
+    config_path: str | None = None
     try:
-        exe, parameter_sources["exe"] = resolve_tool_param(
-            "exe",
-            args.exe,
-            local_config=local_config,
-            local_keys=["exe"],
-            path_candidates=["tool.exe", "tool"],
-            default="tool",
+        env_cfg = load_env_config("your-skill", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        exe, parameter_sources["exe"] = resolve_tool(
+            env_cfg,
+            backend_skill="your-skill",
+            backend_keys=("exe",),
+            cli_value=args.exe,
+            default_candidates=("tool.exe", "tool"),
             required=True,
         )
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action=args.action,
             summary=str(exc),
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(
                 provider="your-skill",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
                 config_path=config_path,
             ),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -540,21 +539,23 @@ if __name__ == "__main__":
 
 ## 5. config.example.json 模版
 
-### 环境级配置
+### 用户级环境配置片段（合并进 `~/.embeddedskills/config.json`）
 
 ```json
 {
-  "exe": "tool.exe",
-  "gdb_exe": "arm-none-eabi-gdb.exe",
-  "log_dir": "",
-  "operation_mode": 1
+  "tools": {
+    "gdb": "arm-none-eabi-gdb"
+  },
+  "your-skill": {
+    "exe": "tool.exe"
+  }
 }
 ```
 
 建议：
 
-- 这里只放工具路径和本机相关配置
-- 不放工程真值参数
+- 这里只放工具路径和本机默认参数（单包样例用于合并进 `~/.embeddedskills/config.json`，不要复制到 Skill 安装目录）
+- 不放工程真值参数与未接线的占位字段
 
 ### 工程级配置示例
 
@@ -588,13 +589,13 @@ description: 一句话描述能力范围
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-用于工具路径和本机参数。
+用于工具路径和本机默认参数（支持 `EMBEDDEDSKILLS_CONFIG` 覆写，工具在 PATH 中时可省略）。
 
 ### 工程级配置（.embeddedskills/config.json）
 
-用于工程默认参数。
+用于工程默认参数（及可选的工程级探针绑定/端口覆写）。
 
 ### 状态文件（.embeddedskills/state/<skill>.json）
 
@@ -602,7 +603,7 @@ description: 一句话描述能力范围
 
 ## 参数解析优先级
 
-- 工具路径：`CLI > skill/config.json > PATH > 默认值`
+- 工具路径：`CLI > ~/.embeddedskills/config.json (<skill> 段 → tools 段) > PATH`
 - 工程参数：`CLI > .embeddedskills/config.json > 本 Skill 的状态文件 > 默认值/报错`
 - 产物路径：`CLI > .embeddedskills/config.json > 本 Skill 的状态文件 > 默认值/报错`
 

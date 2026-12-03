@@ -42,6 +42,19 @@ class KeilBuildTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = Path(temp.name).resolve()
+        self.home = self.workspace / "_isolated_home"
+        self.home.mkdir()
+        env_patch = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        if os.name == "nt":
+            drive, rest = os.path.splitdrive(str(self.home))
+            env_patch["HOMEDRIVE"] = drive
+            env_patch["HOMEPATH"] = rest
+        self._env_clean = patch.dict(os.environ, env_patch, clear=False)
+        self._env_clean.start()
+        self.addCleanup(self._env_clean.stop)
+        prev_cfg = os.environ.pop("EMBEDDEDSKILLS_CONFIG", None)
+        if prev_cfg is not None:
+            self.addCleanup(os.environ.__setitem__, "EMBEDDEDSKILLS_CONFIG", prev_cfg)
         self.uv4 = self.workspace / "UV4.exe"
         self.uv4.touch()
         self.project = self.workspace / "demo.uvprojx"

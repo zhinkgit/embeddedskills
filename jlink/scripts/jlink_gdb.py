@@ -14,24 +14,21 @@ from pathlib import Path
 
 from jlink_gdb_common import build_gdb_commands, parse_gdb_output, run_gdb_commands  # noqa: E402
 from jlink_runtime import (  # noqa: E402
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
     make_timing,
-    normalize_path,
     now_iso,
     output_json,
     parameter_context,
-    resolve_command_path,
     resolve_param,
-    resolve_tool_path,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -266,8 +263,6 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    config = load_json_file(config_path)
     state = load_workspace_state(str(workspace))
     state_lookup = _state_lookup(state)
     project_config = load_project_config(str(workspace))
@@ -276,38 +271,27 @@ def main() -> None:
     dev_params = resolve_device_params(args, project_config, state_lookup)
 
     parameter_sources: dict[str, str] = {}
+    config_path: str | None = None
     try:
-        gdbserver_exe, parameter_sources["gdbserver_exe"] = resolve_param(
-            "gdbserver_exe",
-            args.gdbserver_exe,
-            config=config,
-            config_keys=["gdbserver_exe"],
-            required=False,
-        )
-        if not is_missing(gdbserver_exe):
-            gdbserver_exe = resolve_command_path(str(gdbserver_exe), workspace)
-        else:
-            gdbserver_exe, parameter_sources["gdbserver_exe"] = resolve_tool_path(
-                ["JLinkGDBServerCL.exe", "JLinkGDBServerCLExe"]
-            )
-        if is_missing(gdbserver_exe):
-            raise ValueError("缺少必要参数: gdbserver_exe")
+        env_cfg = load_env_config("jlink", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        config = env_cfg.section
 
-        gdb_exe, parameter_sources["gdb_exe"] = resolve_param(
-            "gdb_exe",
-            args.gdb_exe,
-            config=config,
-            config_keys=["gdb_exe"],
-            required=False,
+        gdbserver_exe, parameter_sources["gdbserver_exe"] = resolve_tool(
+            env_cfg,
+            tool_key="jlink_gdbserver",
+            backend_skill="jlink",
+            cli_value=args.gdbserver_exe,
+            required=True,
         )
-        if not is_missing(gdb_exe):
-            gdb_exe = resolve_command_path(str(gdb_exe), workspace)
-        else:
-            gdb_exe, parameter_sources["gdb_exe"] = resolve_tool_path(
-                ["arm-none-eabi-gdb.exe", "arm-none-eabi-gdb"]
-            )
-        if is_missing(gdb_exe):
-            raise ValueError("缺少必要参数: gdb_exe")
+
+        gdb_exe, parameter_sources["gdb_exe"] = resolve_tool(
+            env_cfg,
+            tool_key="gdb",
+            backend_skill="jlink",
+            cli_value=args.gdb_exe,
+            required=True,
+        )
         # device 从工程配置或 state 解析
         device = dev_params["device"]
         parameter_sources["device"] = dev_params["device_source"]
@@ -328,27 +312,35 @@ def main() -> None:
         parameter_sources["interface"] = dev_params["interface_source"]
         speed = dev_params["speed"]
         parameter_sources["speed"] = dev_params["speed_source"]
-        serial_no, parameter_sources["serial_no"] = resolve_param(
-            "serial_no",
-            args.serial_no,
-            config=config,
-            config_keys=["serial_no"],
-            state_record=state_lookup,
-            state_keys=["serial_no"],
-        )
+        # serial_no: CLI > 工程配置 > 环境级配置 > state
+        serial_no = args.serial_no
+        if not is_missing(serial_no):
+            parameter_sources["serial_no"] = "cli"
+        elif not is_missing(project_config.get("serial_no")):
+            serial_no = project_config.get("serial_no")
+            parameter_sources["serial_no"] = "project_config:serial_no"
+        elif not is_missing(config.get("serial_no")):
+            serial_no = config.get("serial_no")
+            parameter_sources["serial_no"] = env_cfg.source_label("jlink", "serial_no")
+        elif not is_missing(state_lookup.get("serial_no")):
+            serial_no = state_lookup.get("serial_no")
+            parameter_sources["serial_no"] = "state:serial_no"
+        else:
+            serial_no = ""
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action=args.command,
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(
                 provider="jlink",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
                 config_path=config_path,
             ),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:

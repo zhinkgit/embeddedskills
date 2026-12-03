@@ -1,0 +1,38 @@
+{
+  "tools": {
+    "cmake": "cmake",
+    "uv4": "C:\\Keil_v5\\UV4\\UV4.exe",
+    "unify_builder": "unify_builder",
+    "jlink": "C:\\Program Files\\SEGGER\\JLink\\JLink.exe",
+    "jlink_gdbserver": "C:\\Program Files\\SEGGER\\JLink\\JLinkGDBServerCL.exe",
+    "openocd": "openocd",
+    "probe_rs": "probe-rs",
+    "gdb": "arm-none-eabi-gdb"
+  },
+  "eide": {
+    "toolchain_prefix": "arm-none-eabi-"
+  },
+  "jlink": {
+    "rtt_exe": "C:\\Program Files\\SEGGER\\JLink\\JLinkRTTClient.exe",
+    "serial_no": "",
+    "rtt_telnet_port": 0,
+    "swo_command": []
+  },
+  "openocd": {
+    "scripts_dir": "",
+    "gdb_port": 3333,
+    "telnet_port": 4444,
+    "operation_mode": 1
+  },
+  "probe-rs": {
+    "gdb_port": 3333
+  },
+  "net": {
+    "tshark_exe": "tshark",
+    "capinfos_exe": "capinfos"
+  },
+  "terminal": {
+    "ssh_exe": "ssh",
+    "scp_exe": "scp"
+  }
+}

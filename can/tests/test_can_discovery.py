@@ -37,16 +37,18 @@ class CanDiscoveryTests(unittest.TestCase):
 
     def test_automatic_selection_ignores_registered_backends(self):
         self.socketcan.return_value = [{"interface": "socketcan", "channel": "can0", "status": "up"}]
-        with patch.object(can_runtime, "load_local_config", return_value={}), patch.object(
+        with patch.object(
             can_runtime, "load_project_config", return_value={}
         ), patch.object(can_runtime, "load_workspace_state", return_value={}), patch.object(can_runtime, "save_project_config") as save:
             config, sources = can_runtime.get_can_config()
         self.assertEqual((config["interface"], config["channel"]), ("socketcan", "can0"))
+        self.assertNotIn("slcan_serial_port", config)
+        self.assertNotIn("slcan_serial_baudrate", config)
         self.assertEqual(sources["channel"], "auto_scan")
         save.assert_called_once()
 
     def test_no_device_does_not_write_an_empty_channel(self):
-        with patch.object(can_runtime, "load_local_config", return_value={}), patch.object(
+        with patch.object(
             can_runtime, "load_project_config", return_value={}
         ), patch.object(can_runtime, "load_workspace_state", return_value={}), patch.object(can_runtime, "save_project_config") as save:
             config, sources = can_runtime.get_can_config()

@@ -1,9 +1,11 @@
 import json
+import os
 import platform
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -97,6 +99,38 @@ class PingTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertEqual(json.loads(output.call_args.args[0])["status"], "error")
         update.assert_not_called()
+
+    def test_corrupt_env_config_does_not_block_ping_or_plain_iface(self):
+        with tempfile.TemporaryDirectory() as directory:
+            broken = Path(directory) / "broken.json"
+            broken.write_text("{not valid json", encoding="utf-8")
+            with patch.dict(os.environ, {"EMBEDDEDSKILLS_CONFIG": str(broken)}):
+                cfg, _ = net_runtime.get_net_config(cli_target="127.0.0.1", workspace=directory)
+                self.assertEqual(cfg["target"], "127.0.0.1")
+                with self.assertRaises(net_runtime.EnvConfigError) as err:
+                    net_runtime.get_net_config(cli_target="127.0.0.1", workspace=directory, require_tshark=True)
+                self.assertEqual(err.exception.code, "invalid_config")
+                with patch.object(sys, "argv", ["net_iface.py", "--json"]), patch.object(
+                    net_iface, "list_network_interfaces", return_value=[]
+                ), patch.object(net_iface, "output_json") as out:
+                    net_iface.main()
+                self.assertEqual(out.call_args.args[0]["status"], "ok")
+
+            # Broken capinfos_exe must not block tshark-only capture/stats path
+            stub = Path(directory) / ("tshark.bat" if os.name == "nt" else "tshark")
+            stub.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+            if os.name != "nt":
+                stub.chmod(0o755)
+            bad_capinfos = Path(directory) / "bad_capinfos.json"
+            bad_capinfos.write_text(json.dumps({
+                "net": {"tshark_exe": str(stub), "capinfos_exe": str(Path(directory) / "missing-capinfos.exe")}
+            }), encoding="utf-8")
+            with patch.dict(os.environ, {"EMBEDDEDSKILLS_CONFIG": str(bad_capinfos)}):
+                cfg_ts, _ = net_runtime.get_net_config(workspace=directory, require_tshark=True)
+                self.assertEqual(Path(cfg_ts["tshark_exe"]).resolve(), stub.resolve())
+                with self.assertRaises(net_runtime.EnvConfigError) as err2:
+                    net_runtime.get_net_config(workspace=directory, require_capinfos=True)
+                self.assertEqual(err2.exception.code, "tool_not_found")
 
 
 class InterfaceTests(unittest.TestCase):

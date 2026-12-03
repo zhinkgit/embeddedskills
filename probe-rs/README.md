@@ -13,7 +13,7 @@
 
 ## 配置示例
 
-环境级 `config.json` 可参考 config.example.json。
+用户级环境配置 `~/.embeddedskills/config.json` 片段可参考 `config.example.json`（工具已在 PATH 时可省略）。
 
 工程级 `.embeddedskills/config.json`：
 

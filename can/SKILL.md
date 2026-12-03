@@ -19,21 +19,9 @@ Windows、Linux，Python 3.10+。总线操作需要 python-can 与接口驱动�
 
 ## 配置
 
-### 环境级配置 (`skill/config.json`)
+### 环境级配置
 
-仅保留 slcan 相关的环境级配置：
-
-```json
-{
-  "slcan_serial_port": "",
-  "slcan_serial_baudrate": 115200
-}
-```
-
-| 字段 | 说明 | 默认值 |
-|------|------|--------|
-| `slcan_serial_port` | slcan 场景的串口 | `""` |
-| `slcan_serial_baudrate` | slcan 场景的串口速率 | `115200` |
+`can` skill 无本机环境级配置项，所有参数均通过 CLI 或工作区 `.embeddedskills/config.json` 管理。
 
 ### 工程级配置 (`.embeddedskills/config.json`)
 

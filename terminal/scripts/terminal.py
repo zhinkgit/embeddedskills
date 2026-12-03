@@ -10,7 +10,7 @@ from pathlib import Path
 
 import terminal_sessions as sessions
 import terminal_ssh as ssh
-from terminal_runtime import Parser, TerminalError, emit, executable, failure, result, settings
+from terminal_runtime import Parser, TerminalError, emit, executable, failure, project_settings, result
 from terminal_transport import scan_serial
 
 
@@ -159,7 +159,7 @@ def make_spec(args) -> dict:
     if args.log:
         spec["log_file"] = str(args.log.resolve())
     if backend == "serial":
-        config = args.project.get("serial", {})
+        config = project_settings(args).get("serial", {})
         if not isinstance(config, dict):
             raise TerminalError("invalid_config", "terminal.serial 应为配置对象")
         for key, default in {"port": None, "baudrate": 115200, "bytesize": 8, "parity": "N", "stopbits": 1}.items():
@@ -289,7 +289,6 @@ def main(argv=None) -> int:
         args.workspace = args.workspace.resolve()
         if args.ssh_config:
             args.ssh_config = args.ssh_config.expanduser().resolve()
-        args.local, args.project = settings(args)
         payload = dispatch(args)
     except TerminalError as exc:
         payload = failure(action, exc.code, str(exc), **exc.details)

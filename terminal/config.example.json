@@ -1,4 +1,6 @@
 {
-  "ssh_exe": "ssh",
-  "scp_exe": "scp"
+  "terminal": {
+    "ssh_exe": "ssh",
+    "scp_exe": "scp"
+  }
 }

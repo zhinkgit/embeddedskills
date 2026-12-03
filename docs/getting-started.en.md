@@ -88,18 +88,21 @@ After installation, type `/` in the AI assistant. If you see command description
 
 ## 3. Configure Environment Parameters
 
-Skills use a three-layer configuration with priority from high to low:
+Configuration is split into **user environment-level** and **workspace project-level** layers, resolved by parameter type:
 
 ```
-CLI args
-  └─► skill/config.json              ← Tool paths, local hardware params (UV4.exe, JLink.exe, etc.)
-        └─► .embeddedskills/config.json  ← Project defaults (target chip, interface, log dirs)
-              └─► .embeddedskills/state/<skill>.json  ← Runtime state (last build/flash/debug record)
-                    └─► Defaults
+Tool paths (machine/user level):
+  CLI args → ~/.embeddedskills/config.json (<skill> section → tools section) → System PATH
+
+Project parameters (workspace level):
+  CLI args → <workspace>/.embeddedskills/config.json → <workspace>/.embeddedskills/state/<skill>.json → Discovery / Defaults
+
+Probe binding & local ports:
+  CLI args → <workspace>/.embeddedskills/config.json → ~/.embeddedskills/config.json → State / Defaults
 ```
 
 > [!NOTE]
-> **No need to manually edit config files**. On first use, simply talk to the AI. The AI will guide you to fill in tool paths, target chips, and other parameters based on context, and automatically write them to the config files.
+> **No environment config file is required when tools are already on `PATH`.** If a local tool is not on `PATH` (such as Keil `UV4.exe` or EIDE `unify_builder`), edit `~/.embeddedskills/config.json` following [`docs/config.example.json`](config.example.json) (or point `EMBEDDEDSKILLS_CONFIG` to a custom file). Scripts never auto-write machine environment configs—only confirmed **project parameters** are written back to `<workspace>/.embeddedskills/config.json`.
 
 ---
 

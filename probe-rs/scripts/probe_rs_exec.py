@@ -15,12 +15,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from probe_rs_runtime import (
+    EnvConfig,
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
@@ -29,7 +30,7 @@ from probe_rs_runtime import (
     now_iso,
     output_json,
     parameter_context,
-    resolve_tool_path,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -143,22 +144,16 @@ def _state_lookup(state: dict) -> dict:
     }
 
 
-def resolve_probe_params(args, config: dict, project_config: dict, state_lookup: dict, workspace: str) -> tuple[dict, dict]:
+def resolve_probe_params(args, env_cfg: EnvConfig, project_config: dict, state_lookup: dict, workspace: str) -> tuple[dict, dict]:
     parameter_sources: dict[str, str] = {}
 
-    if not is_missing(args.exe):
-        exe = str(args.exe)
-        parameter_sources["exe"] = "cli"
-    elif not is_missing(config.get("exe")):
-        exe = str(config["exe"])
-        parameter_sources["exe"] = "config:exe"
-    else:
-        exe, exe_source = resolve_tool_path(["probe-rs.exe", "probe-rs"])
-        if not is_missing(exe):
-            parameter_sources["exe"] = exe_source
-        else:
-            exe = "probe-rs"
-            parameter_sources["exe"] = "default"
+    exe, parameter_sources["exe"] = resolve_tool(
+        env_cfg,
+        tool_key="probe_rs",
+        backend_skill="probe-rs",
+        cli_value=args.exe,
+        required=True,
+    )
 
     chip = args.chip
     chip_source = "cli"
@@ -398,7 +393,7 @@ def main() -> None:
     parser.add_argument("--duration", type=float, default=0, help="attach/run 时运行秒数，0 表示等待命令自然退出")
     parser.add_argument("--verify", action="store_true", help="烧录后校验")
     parser.add_argument("--chip-erase", action="store_true", help="烧录前整片擦除")
-    parser.add_argument("--config", default=None, help="skill config.json 路径")
+    parser.add_argument("--config", default=None, help="环境配置文件路径（默认读取 ~/.embeddedskills/config.json）")
     parser.add_argument("--workspace", default=None, help="workspace 根目录，默认当前目录")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -406,13 +401,30 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    config = load_json_file(config_path)
     state = load_workspace_state(str(workspace))
     state_lookup = _state_lookup(state)
     project_config = load_project_config(str(workspace))
 
-    params, parameter_sources = resolve_probe_params(args, config, project_config, state_lookup, str(workspace))
+    config_path: str | None = None
+    try:
+        env_cfg = load_env_config("probe-rs", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        params, parameter_sources = resolve_probe_params(args, env_cfg, project_config, state_lookup, str(workspace))
+    except EnvConfigError as exc:
+        result = make_result(
+            status="error",
+            action=args.action,
+            summary=exc.message,
+            details=exc.details,
+            context=parameter_context(provider="probe-rs", workspace=str(workspace), config_path=config_path),
+            error={"code": exc.code, "message": exc.message},
+            timing=make_timing(started_at, (time.time() - started_ts) * 1000),
+        )
+        if args.as_json:
+            output_json(result)
+        else:
+            print(f"错误: {exc.message}", file=sys.stderr)
+        sys.exit(1)
 
     if args.action != "list" and is_missing(params["chip"]):
         result = make_result(

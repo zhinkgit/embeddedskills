@@ -19,42 +19,46 @@ Python 3.10+ 和对应系统的 SEGGER J-Link 工具。GDB 调试、RTT、SWO �
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-skill 目录下的 `config.json`（可从 `config.example.json` 复制创建）包含环境级配置（工具路径、端口号等），工具未加入 PATH 时确认 `exe` 路径正确：
+若 SEGGER J-Link 工具与 `arm-none-eabi-gdb` 已在 `PATH` 中，无需创建环境配置文件。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config` 覆写）：
 
 ```json
 {
-  "exe": "C:\\Program Files\\SEGGER\\JLink\\JLink.exe",
-  "gdbserver_exe": "C:\\Program Files\\SEGGER\\JLink\\JLinkGDBServerCL.exe",
-  "rtt_exe": "C:\\Program Files\\SEGGER\\JLink\\JLinkRTTClient.exe",
-  "gdb_exe": "C:\\Program Files\\Arm\\GNU Toolchain mingw-w64-x86_64-arm-none-eabi\\bin\\arm-none-eabi-gdb.exe",
-  "serial_no": "",
-  "rtt_telnet_port": 0,
-  "swo_command": [],
-  "operation_mode": 1
+  "tools": {
+    "jlink": "C:\\Program Files\\SEGGER\\JLink\\JLink.exe",
+    "jlink_gdbserver": "C:\\Program Files\\SEGGER\\JLink\\JLinkGDBServerCL.exe",
+    "gdb": "arm-none-eabi-gdb"
+  },
+  "jlink": {
+    "rtt_exe": "C:\\Program Files\\SEGGER\\JLink\\JLinkRTTClient.exe",
+    "serial_no": "",
+    "rtt_telnet_port": 0,
+    "swo_command": []
+  }
 }
 ```
 
-- `exe`：JLink.exe 完整路径（必填）
-- `gdbserver_exe`：JLinkGDBServerCL.exe 路径，RTT 和 GDB 调试需要
-- `rtt_exe`：JLinkRTTClient.exe 路径
-- `gdb_exe`：arm-none-eabi-gdb 路径，GDB 源码级调试需要
-- `serial_no`：默认探针序列号，多探针场景下使用
-- `rtt_telnet_port`：RTT 端口，0 表示使用工具默认值
-- `swo_command`：可选，完整 SWO viewer 命令数组，供 `jlink_swo.py` 包装
-- `operation_mode`：`1` 直接执行 / `2` 输出风险摘要但不阻塞 / `3` 执行前确认
+- `tools.jlink`（或 `jlink.exe`）：JLink.exe 完整路径或命令名
+- `tools.jlink_gdbserver`（或 `jlink.gdbserver_exe`）：JLinkGDBServerCL.exe 路径，RTT 和 GDB 调试需要
+- `tools.gdb`（或 `jlink.gdb_exe`）：arm-none-eabi-gdb 路径，GDB 源码级调试需要
+- `jlink.rtt_exe`：JLinkRTTClient.exe 路径
+- `jlink.serial_no`：本机默认探针序列号（工作区 `.embeddedskills/config.json` 可覆盖）
+- `jlink.rtt_telnet_port`：本机默认 RTT 端口，0 表示使用工具默认值（工作区 `.embeddedskills/config.json` 可覆盖）
+- `jlink.swo_command`：可选，完整 SWO viewer 命令数组，供 `jlink_swo.py` 包装
 
 ### 工程级配置（.embeddedskills/config.json）
 
-设备参数（device/interface/speed）统一在工作区的 `.embeddedskills/config.json` 中管理：
+设备参数（device/interface/speed）及可选的工程级探针绑定/RTT 端口统一在工作区的 `.embeddedskills/config.json` 中管理：
 
 ```json
 {
   "jlink": {
     "device": "STM32F407VG",
     "interface": "SWD",
-    "speed": "4000"
+    "speed": "4000",
+    "serial_no": "",
+    "rtt_telnet_port": 0
   }
 }
 ```
@@ -62,8 +66,9 @@ skill 目录下的 `config.json`（可从 `config.example.json` 复制创建）�
 - `device`：芯片型号（如 STM32F407VG、GD32F470ZG）
 - `interface`：调试接口，SWD 或 JTAG，默认 SWD
 - `speed`：调试速率 kHz，默认 4000
+- `serial_no` / `rtt_telnet_port`：可选，用于工程级覆盖 `~/.embeddedskills/config.json` 的本机默认值
 
-工程参数依次读取 CLI、工程配置和本 Skill 的状态。工具路径依次读取 CLI、本机配置和 PATH。
+工程参数依次读取 CLI、工程配置和本 Skill 的状态；工具路径依次读取 CLI、`~/.embeddedskills/config.json`（`jlink` 段 → `tools` 段）和 `PATH`；探针与端口支持工程配置覆盖本机默认值。
 
 成功执行后，确认过的 device/interface/speed 会自动写回工程配置。
 
@@ -101,16 +106,14 @@ skill 目录下的 `config.json`（可从 `config.example.json` 复制创建）�
 
 ## 执行流程
 
-1. 读取 `skill/config.json`，确认 `exe` 路径有效
-2. 读取 `.embeddedskills/config.json` 获取工程级配置（device/interface/speed）
+1. 工具路径按 `CLI → ~/.embeddedskills/config.json (jlink 段 → tools 段) → PATH` 自动解析
+2. 读取 `.embeddedskills/config.json` 获取工程级配置（device/interface/speed 及可选 serial_no/rtt_telnet_port）
 3. 读取 `.embeddedskills/state/jlink.json` 获取历史状态
-4. 工程参数依次读取 CLI、工程配置和本 Skill 的状态。工具路径依次读取 CLI、本机配置和 PATH。
-5. 若当前动作需要 `device` 且仍为空，直接要求用户补充，绝不猜测
-6. 多探针场景未指定 `serial_no` 时，列出探针让用户选择，不自动选择
-7. 按 `operation_mode` 决定是否需要确认后执行
-8. 使用模板生成临时 `.jlink` 命令文件，调用 JLink.exe 时带 `-NoGui 1 -ExitOnError 1 -AutoConnect 1`
-9. 解析输出和返回码，返回结构化结果
-10. 成功执行后，将确认过的 device/interface/speed 写回 `.embeddedskills/config.json`
+4. 若当前动作需要 `device` 且仍为空，直接要求用户补充，绝不猜测
+5. 多探针场景未指定 `serial_no` 时，列出探针让用户选择，不自动选择
+6. 使用模板生成临时 `.jlink` 命令文件，调用 JLink.exe 时带 `-NoGui 1 -ExitOnError 1 -AutoConnect 1`
+7. 解析输出和返回码，返回结构化结果
+8. 成功执行后，将确认过的 device/interface/speed 写回 `.embeddedskills/config.json`
 
 ## 脚本调用
 
@@ -168,7 +171,7 @@ RTT 工作原理：脚本先通过 JLinkGDBServerCL.exe 建立调试连接，再
 ### jlink_swo.py — SWO 事件流包装
 
 ```bash
-# 使用 config.json 里的 swo_command
+# 使用 ~/.embeddedskills/config.json 里的 jlink.swo_command
 python <skill-dir>/scripts/jlink_swo.py --json
 
 # 或显式传入 viewer 命令

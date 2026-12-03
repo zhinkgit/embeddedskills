@@ -21,21 +21,23 @@
 
 ## 配置
 
-### 环境级配置 (`config.json`)
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-如需自定义本机工具路径，复制 `config.example.json` 为 `config.json`（仅保留工具路径相关的环境级配置）：
+若 `tshark` / `capinfos` 已在 `PATH` 或 Windows Wireshark 默认安装目录下，无需配置。否则参考本目录 `config.example.json` 将 `net` 段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 环境变量覆写；仅抓包/分析/统计及 `net_iface --tshark` 读取）：
 
 ```json
 {
-  "tshark_exe": "tshark",
-  "capinfos_exe": "capinfos"
+  "net": {
+    "tshark_exe": "tshark",
+    "capinfos_exe": "capinfos"
+  }
 }
 ```
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `tshark_exe` | 是 | tshark 路径或命令名 |
-| `capinfos_exe` | 否 | capinfos 路径或命令名 |
+| `net.tshark_exe` | 否 | tshark 路径或命令名 |
+| `net.capinfos_exe` | 否 | capinfos 路径或命令名 |
 
 ### 工程级配置 (`.embeddedskills/config.json`)
 

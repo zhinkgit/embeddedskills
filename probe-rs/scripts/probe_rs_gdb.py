@@ -14,12 +14,13 @@ from shutil import which
 
 from probe_rs_gdb_common import build_gdb_commands, parse_gdb_output, run_gdb_commands  # noqa: E402
 from probe_rs_runtime import (  # noqa: E402
+    EnvConfig,
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
@@ -28,7 +29,8 @@ from probe_rs_runtime import (  # noqa: E402
     now_iso,
     output_json,
     parameter_context,
-    resolve_tool_path,
+    resolve_port_param,
+    resolve_tool,
     save_project_config,
     update_state_entry,
     workspace_root,
@@ -136,31 +138,24 @@ def _state_lookup(state: dict) -> dict:
     }
 
 
-def resolve_probe_params(args, config: dict, project_config: dict, state_lookup: dict, workspace: Path) -> tuple[dict, dict]:
+def resolve_probe_params(args, env_cfg: EnvConfig, project_config: dict, state_lookup: dict, workspace: Path) -> tuple[dict, dict]:
     parameter_sources: dict[str, str] = {}
 
-    if not is_missing(args.exe):
-        exe = str(args.exe)
-        parameter_sources["exe"] = "cli"
-    elif not is_missing(config.get("exe")):
-        exe = str(config["exe"])
-        parameter_sources["exe"] = "config:exe"
-    else:
-        exe, exe_source = resolve_tool_path(["probe-rs.exe", "probe-rs"])
-        if not is_missing(exe):
-            parameter_sources["exe"] = exe_source
-        else:
-            exe = "probe-rs"
-            parameter_sources["exe"] = "default"
+    exe, parameter_sources["exe"] = resolve_tool(
+        env_cfg,
+        tool_key="probe_rs",
+        backend_skill="probe-rs",
+        cli_value=args.exe,
+        required=True,
+    )
 
-    gdb_exe = args.gdb_exe if not is_missing(args.gdb_exe) else config.get("gdb_exe")
-    gdb_source = "cli" if not is_missing(args.gdb_exe) else ("config:gdb_exe" if config.get("gdb_exe") else "")
-    if is_missing(gdb_exe):
-        discovered = which("arm-none-eabi-gdb") or which("arm-none-eabi-gdb.exe")
-        if discovered:
-            gdb_exe = discovered
-            gdb_source = "path"
-    parameter_sources["gdb_exe"] = gdb_source
+    gdb_exe, parameter_sources["gdb_exe"] = resolve_tool(
+        env_cfg,
+        tool_key="gdb",
+        backend_skill="probe-rs",
+        cli_value=args.gdb_exe,
+        required=True,
+    )
 
     chip = args.chip
     chip_source = "cli"
@@ -236,8 +231,14 @@ def resolve_probe_params(args, config: dict, project_config: dict, state_lookup:
         elf_file = normalize_path(str(workspace / Path(str(elf_file)).expanduser()))
     parameter_sources["elf"] = elf_source
 
-    gdb_port = args.gdb_port if args.gdb_port else config.get("gdb_port", 3333)
-    parameter_sources["gdb_port"] = "cli" if args.gdb_port else ("config:gdb_port" if config.get("gdb_port") else "default")
+    gdb_port, parameter_sources["gdb_port"] = resolve_port_param(
+        cli_value=args.gdb_port,
+        project_config=project_config,
+        env_cfg=env_cfg,
+        key="gdb_port",
+        default=3333,
+        allow_zero=True,
+    )
 
     return (
         {
@@ -249,7 +250,7 @@ def resolve_probe_params(args, config: dict, project_config: dict, state_lookup:
             "speed": str(speed),
             "connect_under_reset": bool(connect_under_reset),
             "elf_file": elf_file,
-            "gdb_port": int(gdb_port or 0),
+            "gdb_port": gdb_port,
         },
         parameter_sources,
     )
@@ -324,13 +325,30 @@ def main() -> None:
     started_at = now_iso()
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
-    config_path = normalize_path(args.config or str(default_config_path(__file__)))
-    config = load_json_file(config_path)
     state = load_workspace_state(str(workspace))
     state_lookup = _state_lookup(state)
     project_config = load_project_config(str(workspace))
 
-    params, parameter_sources = resolve_probe_params(args, config, project_config, state_lookup, workspace)
+    config_path: str | None = None
+    try:
+        env_cfg = load_env_config("probe-rs", cli_config=args.config)
+        config_path = str(env_cfg.config_path) if env_cfg.config_path else None
+        params, parameter_sources = resolve_probe_params(args, env_cfg, project_config, state_lookup, workspace)
+    except EnvConfigError as exc:
+        result = make_result(
+            status="error",
+            action=args.command,
+            summary=exc.message,
+            details=exc.details,
+            context=parameter_context(provider="probe-rs", workspace=str(workspace), config_path=config_path),
+            error={"code": exc.code, "message": exc.message},
+            timing=make_timing(started_at, (time.time() - started_ts) * 1000),
+        )
+        if args.as_json:
+            output_json(result)
+        else:
+            print(f"错误: {exc.message}", file=sys.stderr)
+        sys.exit(1)
     if is_missing(params["chip"]):
         result = make_result(
             status="error",

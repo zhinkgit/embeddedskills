@@ -21,25 +21,21 @@
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-复制 `config.example.json` 为 `config.json`，根据实际环境修改：
+若 `cmake` 已在 `PATH` 中，无需创建环境配置文件。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config` 覆写）：
 
 ```json
 {
-  "cmake_exe": "cmake",
-  "toolchain_prefix": "arm-none-eabi-",
-  "toolchain_path": "",
-  "operation_mode": 1
+  "tools": {
+    "cmake": "cmake"
+  }
 }
 ```
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `cmake_exe` | 否 | `cmake` 路径或命令名，默认从 PATH 查找 |
-| `toolchain_prefix` | 否 | 工具链前缀，默认 `arm-none-eabi-` |
-| `toolchain_path` | 否 | 工具链 bin 目录，为空时从 PATH 查找 |
-| `operation_mode` | 否 | `1` 直接执行 / `2` 输出风险摘要 / `3` 执行前确认 |
+| `tools.cmake`（或 `gcc.cmake_exe`） | 否 | `cmake` 路径或命令名，默认从 PATH 查找；`gcc.cmake_exe` 优先于 `tools.cmake` |
 
 ### 工程级配置（workspace/.embeddedskills/config.json）
 

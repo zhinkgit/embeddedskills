@@ -16,6 +16,17 @@ from shutil import which
 from typing import Any
 
 
+from _env_config import (
+    EnvConfig,
+    EnvConfigError,
+    default_user_config_path,
+    load_env_config,
+    resolve_eide_builder,
+    resolve_executable,
+    resolve_tool,
+)
+
+
 STATE_DIR_NAME = ".embeddedskills"
 STATE_FILE_NAME = Path("state") / "eide.json"
 PROJECT_CONFIG_FILE_NAME = "config.json"
@@ -25,37 +36,6 @@ SKILL_NAME = "eide"
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def default_config_path(script_file: str) -> Path:
-    return Path(script_file).resolve().parents[1] / "config.json"
-
-
-def load_local_config(script_file: str | None = None) -> dict:
-    if script_file is None:
-        import inspect
-        frame = inspect.currentframe()
-        if frame and frame.f_back:
-            script_file = frame.f_back.f_globals.get("__file__", "")
-        if not script_file:
-            return {}
-    config_path = default_config_path(script_file)
-    return load_json_file(config_path)
-
-
-def save_local_config(data: dict, script_file: str | None = None) -> Path | None:
-    if script_file is None:
-        import inspect
-        frame = inspect.currentframe()
-        if frame and frame.f_back:
-            script_file = frame.f_back.f_globals.get("__file__", "")
-        if not script_file:
-            return None
-    config_path = default_config_path(script_file)
-    existing = load_json_file(config_path)
-    existing.update(data)
-    save_json_file(config_path, existing)
-    return config_path
 
 
 def load_project_config(workspace: str | None = None) -> dict:

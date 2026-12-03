@@ -15,23 +15,22 @@ from uuid import uuid4
 
 
 from keil_runtime import (  # noqa: E402
+    EnvConfigError,
     build_artifacts,
-    default_config_path,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
     json_write_lock,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
     make_timing,
-    normalize_path,
     now_iso,
     output_json,
     parameter_context,
     resolve_param,
+    resolve_tool,
     save_project_config,
     update_state_entries,
     update_state_entry,
@@ -540,7 +539,7 @@ def main() -> None:
     parser.add_argument("--target", default=None, help="Target 名称")
     parser.add_argument("--log-dir", default=None, help="日志输出目录")
     parser.add_argument("--clean-first", action="store_true", help="rebuild 时先 clean")
-    parser.add_argument("--config", default=None, help="skill config.json 路径")
+    parser.add_argument("--config", default=None, help="环境配置文件路径（默认读取 ~/.embeddedskills/config.json）")
     parser.add_argument("--workspace", default=None, help="workspace 根目录，默认当前目录")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -549,26 +548,26 @@ def main() -> None:
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
     
-    # 加载三层配置：环境级、工程级、状态
-    local_config = load_local_config(__file__)
     project_config = load_project_config(str(workspace))
     state = load_workspace_state(str(workspace))
     last_build = get_state_entry(state, "last_build")
 
     parameter_sources: dict[str, str] = {}
+    config_path_str: str | None = None
     try:
-        # uv4_exe: CLI > 环境级配置 > PATH
-        uv4_exe, parameter_sources["uv4"] = resolve_param(
-            "uv4",
-            args.uv4,
-            config=local_config,
-            config_keys=["uv4_exe"],
+        env_cfg = load_env_config("keil", cli_config=args.config)
+        config_path_str = str(env_cfg.config_path) if env_cfg.config_path else None
+        local_config = env_cfg.section
+
+        # uv4_exe: CLI > keil.uv4_exe > tools.uv4 > PATH
+        uv4_exe, parameter_sources["uv4"] = resolve_tool(
+            env_cfg,
+            tool_key="uv4",
+            backend_skill="keil",
+            cli_value=args.uv4,
+            required=True,
+            which_fn=shutil.which,
         )
-        
-        candidate = uv4_exe or "UV4"
-        uv4_exe = shutil.which(candidate) or candidate
-        if not parameter_sources["uv4"]:
-            parameter_sources["uv4"] = "path:UV4"
 
         # project: CLI > 工程级配置 > 本技能状态文件 > 必需
         project, parameter_sources["project"] = resolve_param(
@@ -616,23 +615,26 @@ def main() -> None:
         elif project_config.get("log_dir"):
             parameter_sources["log_dir"] = "project_config:log_dir"
         elif local_config.get("log_dir"):
-            parameter_sources["log_dir"] = "config:log_dir"
+            parameter_sources["log_dir"] = env_cfg.source_label("keil", "log_dir")
         else:
             parameter_sources["log_dir"] = "default"
         target, common, digest = _read_target(Path(project), target or "")
     except (ValueError, OSError, ET.ParseError) as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else (
+            "project_not_found" if isinstance(exc, FileNotFoundError) else "missing_param"
+        )
         result = make_result(
             status="error",
             action=args.action,
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(
                 provider="keil",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
-            error={"code": "project_not_found" if isinstance(exc, FileNotFoundError) else "missing_param",
-                   "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(started_at, (time.time() - started_ts) * 1000),
         )
         if args.as_json:
@@ -665,6 +667,7 @@ def main() -> None:
                 provider="keil",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
             error=raw_result["error"],
             timing=make_timing(started_at, elapsed_ms),
@@ -683,6 +686,7 @@ def main() -> None:
                 provider="keil",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
             artifacts=artifacts,
             metrics=raw_result["metrics"],

@@ -12,12 +12,12 @@ import time
 from pathlib import Path
 
 from eide_runtime import (  # noqa: E402
+    EnvConfigError,
     build_artifacts,
     get_state_entry,
     hidden_subprocess_kwargs,
     is_missing,
-    load_json_file,
-    load_local_config,
+    load_env_config,
     load_project_config,
     load_workspace_state,
     make_result,
@@ -26,6 +26,7 @@ from eide_runtime import (  # noqa: E402
     now_iso,
     output_json,
     parameter_context,
+    resolve_eide_builder,
     resolve_param,
     save_project_config,
     update_state_entry,
@@ -518,7 +519,7 @@ def main() -> None:
         help="Clean before rebuild"
     )
     parser.add_argument(
-        "--config-file", default=None, help="Path to skill config.json"
+        "--config-file", default=None, help="Path to environment config file (default: ~/.embeddedskills/config.json)"
     )
     parser.add_argument(
         "--workspace", default=None,
@@ -533,28 +534,25 @@ def main() -> None:
     started_ts = time.time()
     workspace = workspace_root(args.workspace)
 
-    local_config = load_json_file(args.config_file) if args.config_file else load_local_config(__file__)
     project_config = load_project_config(str(workspace))
     state = load_workspace_state(str(workspace))
     last_build = get_state_entry(state, "last_build")
 
     parameter_sources: dict[str, str] = {}
+    config_path_str: str | None = None
 
     try:
-        builder_name = args.builder_exe or local_config.get("builder_exe") or "unify_builder"
-        builder_dir = args.builder_dir or local_config.get("builder_dir")
-        if args.builder_exe:
-            builder_exe = shutil.which(builder_name)
-            parameter_sources["builder_exe"] = "cli"
-        elif builder_dir:
-            candidate = Path(builder_dir).expanduser() / builder_name
-            builder_exe = str(candidate) if candidate.is_file() else _find_builder_exe(builder_dir)
-            parameter_sources["builder_exe"] = "cli:builder_dir" if args.builder_dir else "config:builder_dir"
-        else:
-            builder_exe = shutil.which(builder_name)
-            parameter_sources["builder_exe"] = "config:builder_exe" if local_config.get("builder_exe") else f"path:{builder_name}"
-        if not builder_exe:
-            raise ValueError(f"unify_builder executable not found: {builder_name}")
+        env_cfg = load_env_config("eide", cli_config=args.config_file)
+        config_path_str = str(env_cfg.config_path) if env_cfg.config_path else None
+        local_config = env_cfg.section
+
+        builder_exe, parameter_sources["builder_exe"] = resolve_eide_builder(
+            env_cfg,
+            cli_exe=args.builder_exe,
+            cli_dir=args.builder_dir,
+            required=True,
+            which_fn=shutil.which,
+        )
 
         # project: CLI > project_config > state > required
         project, parameter_sources["project"] = resolve_param(
@@ -610,22 +608,24 @@ def main() -> None:
         elif project_config.get("log_dir"):
             parameter_sources["log_dir"] = "project_config:log_dir"
         elif local_config.get("log_dir"):
-            parameter_sources["log_dir"] = "config:log_dir"
+            parameter_sources["log_dir"] = env_cfg.source_label("eide", "log_dir")
         else:
             parameter_sources["log_dir"] = "default"
 
     except ValueError as exc:
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "missing_param"
         result = make_result(
             status="error",
             action=args.action,
             summary=str(exc),
-            details={},
+            details=exc.details if isinstance(exc, EnvConfigError) else {},
             context=parameter_context(
                 provider="eide",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
-            error={"code": "missing_param", "message": str(exc)},
+            error={"code": err_code, "message": str(exc)},
             timing=make_timing(
                 started_at, (time.time() - started_ts) * 1000
             ),
@@ -656,6 +656,7 @@ def main() -> None:
                 provider="eide",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
             error=raw_result["error"],
             timing=make_timing(started_at, elapsed_ms),
@@ -715,6 +716,7 @@ def main() -> None:
                 provider="eide",
                 workspace=str(workspace),
                 parameter_sources=parameter_sources,
+                config_path=config_path_str,
             ),
             artifacts=artifacts,
             metrics=raw_result["metrics"],

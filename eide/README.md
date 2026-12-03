@@ -21,27 +21,25 @@
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-复制 `config.example.json` 为 `config.json`，根据实际安装路径修改：
+若 `unify_builder` 已在 `PATH` 中，无需配置。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config-file` 覆写）：
 
 ```json
 {
-  "builder_dir": "C:\\Users\\<user>\\.vscode\\extensions\\cl.eide-3.27.0\\res\\tools\\win32\\unify_builder",
-  "builder_exe": "unify_builder.exe",
-  "code_exe": "code",
-  "toolchain_prefix": "arm-none-eabi-",
-  "operation_mode": 1
+  "tools": {
+    "unify_builder": "unify_builder"
+  },
+  "eide": {
+    "toolchain_prefix": "arm-none-eabi-"
+  }
 }
 ```
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `builder_dir` | 是 | EIDE unify_builder 所在目录 |
-| `builder_exe` | 否 | builder 可执行文件名，默认 `unify_builder.exe` |
-| `code_exe` | 否 | VS Code CLI 路径，默认从 PATH 查找 |
-| `toolchain_prefix` | 否 | size 分析用的工具链前缀，默认 `arm-none-eabi-` |
-| `operation_mode` | 否 | `1` 直接执行 / `2` 输出风险摘要 / `3` 执行前确认 |
+| `tools.unify_builder`（或 `eide.builder_exe` / `eide.builder_dir`） | 否 | `tools.unify_builder` 与 `eide.builder_exe` 填可执行文件路径或命令名；`eide.builder_dir` 填所在目录（`eide` 段内整组解析且优先于 `tools.unify_builder`，并与 `workflow` 共享） |
+| `eide.toolchain_prefix` | 否 | `eide_size.py` 使用的工具链前缀，默认 `arm-none-eabi-` |
 
 ### 工程级配置（workspace/.embeddedskills/config.json）
 

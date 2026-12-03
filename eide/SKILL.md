@@ -22,25 +22,23 @@ Python 3.10+、PyYAML、当前系统对应的 EIDE unify_builder 与工程编译
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创建）包含环境级配置，工具未在 PATH 或默认位置时可在此配置 `builder_dir`：
+若 `unify_builder` 已在 `PATH` 中，无需配置。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config-file` 覆写）：
 
 ```json
 {
-  "builder_dir": "C:\\Users\\<user>\\.vscode\\extensions\\cl.eide-<version>\\res\\tools\\win32\\unify_builder",
-  "builder_exe": "unify_builder.exe",
-  "code_exe": "code",
-  "toolchain_prefix": "arm-none-eabi-",
-  "operation_mode": 1
+  "tools": {
+    "unify_builder": "unify_builder"
+  },
+  "eide": {
+    "toolchain_prefix": "arm-none-eabi-"
+  }
 }
 ```
 
-- `builder_dir`：EIDE unify_builder 所在目录（必填，位于 VS Code 扩展目录下）
-- `builder_exe`：builder 可执行文件名，Windows 默认 `unify_builder.exe`
-- `code_exe`：VS Code CLI 路径，默认从 PATH 查找 `code`
-- `toolchain_prefix`：用于 size 分析的工具链前缀，默认 `arm-none-eabi-`
-- `operation_mode`：`1` 直接执行 / `2` 输出风险摘要但不阻塞 / `3` 执行前确认
+- `tools.unify_builder`（或 `eide.builder_exe` / `eide.builder_dir`）：`tools.unify_builder` 与 `eide.builder_exe` 为可执行文件路径或命令名；`eide.builder_dir` 为 builder 所在目录（`eide` 段内整组解析且优先于 `tools.unify_builder`，与 `workflow` 共享）
+- `eide.toolchain_prefix`：用于 `eide_size.py` 大小分析的工具链前缀，默认 `arm-none-eabi-`
 
 ### 工程级配置（workspace/.embeddedskills/config.json）
 
@@ -68,7 +66,7 @@ skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创�
 3. `.embeddedskills/state/eide.json`（上次构建记录）
 4. 搜索/询问
 
-工具路径依次读取 CLI、本机配置和 PATH。
+工具路径依次读取 CLI、`~/.embeddedskills/config.json`（`eide` 段 → `tools.unify_builder`）和系统 `PATH`。
 
 ## 子命令
 
@@ -83,14 +81,13 @@ skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创�
 
 ## 执行流程
 
-1. 读取 `config.json`，确认 `builder_dir` 路径有效
+1. 工具路径按 `CLI → ~/.embeddedskills/config.json (eide 段 → tools.unify_builder) → PATH` 自动解析
 2. 未指定子命令时默认执行 `scan`
 3. 未提供工程路径时先执行 `scan` 搜索工程
 4. 同时发现多个工程或多个配置时，列出选项让用户选择，绝不自动猜测
-5. `build/rebuild/clean` 按 `operation_mode` 决定是否需要确认
-6. `build/rebuild` 成功后，从构建目录解析 `elf_file` / `hex_file` 等产物路径
-7. 所有构建命令基于 `builder.params` 调用 `unify_builder`，输出到日志文件后解析
-8. `size` 默认分析最近一次构建产物的 .elf 文件
+5. `build/rebuild` 成功后，从构建目录解析 `elf_file` / `hex_file` 等产物路径
+6. 所有构建命令基于 `builder.params` 调用 `unify_builder`，输出到日志文件后解析
+7. `size` 默认分析最近一次构建产物的 .elf 文件
 
 ## 脚本调用
 

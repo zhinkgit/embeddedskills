@@ -189,9 +189,12 @@ git clone https://github.com/zhinkgit/embeddedskills .claude/skills/embeddedskil
 **配置来源与解析顺序**
 
 ```
-工具路径    CLI → skill/config.json → PATH
-工程参数    CLI → .embeddedskills/config.json → .embeddedskills/state/<skill>.json → 发现或默认值
+工具路径        CLI → ~/.embeddedskills/config.json (<skill> 段 → tools 段) → PATH
+工程参数        CLI → .embeddedskills/config.json → .embeddedskills/state/<skill>.json → 发现或默认值
+探针与端口      CLI → .embeddedskills/config.json → ~/.embeddedskills/config.json → 状态/默认值
 ```
+
+> 环境配置文件支持通过 `EMBEDDEDSKILLS_CONFIG` 环境变量覆写，完整参考见 [`docs/config.example.json`](docs/config.example.json)。不再读取 Skill 安装目录下的 `config.json`。
 
 **统一日志目录：**
 

@@ -8,6 +8,16 @@ import sys
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from _env_config import (
+    EnvConfig,
+    EnvConfigError,
+    SHARED_TOOL_MAP,
+    load_env_config,
+    resolve_eide_builder,
+    resolve_executable,
+    resolve_tool,
+)
+
 
 BUILD_BACKENDS = ("gcc", "keil", "eide")
 PROBE_BACKENDS = ("jlink", "openocd", "probe-rs")
@@ -77,13 +87,33 @@ class Step:
     def need(self, message: str):
         self.data["requires"].append(message)
 
-    def tool(self, tools: dict, key: str, *defaults: str) -> str | None:
-        override = tools.get(key)
-        for name in (str(override),) if override else defaults:
-            found = shutil.which(name)
-            if found:
-                return found
-        self.need(f"需要可执行程序：{override or ' / '.join(defaults)}（workflow.tools.{key}）")
+    def tool(self, env_cfg: EnvConfig, key: str, *defaults: str, backend: str | None = None) -> str | None:
+        if key == "unify_builder":
+            found, _ = resolve_eide_builder(env_cfg, required=False)
+            hint_list = SHARED_TOOL_MAP["unify_builder"][2]
+        elif key == "observe_argv":
+            try:
+                found = resolve_executable(
+                    defaults[0],
+                    base_dir=None,
+                    source="project_config:workflow.jlink.observe_argv",
+                ) if defaults else ""
+            except EnvConfigError as exc:
+                self.need(exc.message)
+                return None
+            hint_list = defaults
+        else:
+            found, _ = resolve_tool(
+                env_cfg,
+                tool_key=key,
+                backend_skill=backend,
+                default_candidates=None if key in SHARED_TOOL_MAP else (defaults or None),
+                required=False,
+            )
+            hint_list = SHARED_TOOL_MAP[key][2] if key in SHARED_TOOL_MAP else defaults
+        if found:
+            return found
+        self.need(f"需要可执行程序：{' / '.join(hint_list) if hint_list else key}（~/.embeddedskills/config.json: tools.{key}）")
         return None
 
     def file(self, path: Path, label: str) -> bool:
@@ -272,15 +302,15 @@ def debug(step, path, params, tools):
     if not 1 <= port <= 65535:
         raise ValueError("gdb_port 应在 1–65535 范围内")
     if selected == "jlink":
-        step.command(step.tool(tools, "jlink_gdb", "JLinkGDBServerCL.exe", "JLinkGDBServerCLExe"),
+        step.command(step.tool(tools, "jlink_gdbserver", "JLinkGDBServerCL.exe", "JLinkGDBServerCLExe", backend="jlink"),
                      *jlink_options(step, params), "-port", port, "-LocalhostOnly", "-singlerun", background=True)
     elif selected == "openocd":
-        step.command(step.tool(tools, "openocd", "openocd"), *openocd_options(step, params),
+        step.command(step.tool(tools, "openocd", "openocd", backend="openocd"), *openocd_options(step, params),
                      "-c", f"gdb_port {port}", background=True)
     else:
-        step.command(step.tool(tools, "probe_rs", "probe-rs"), "gdb", *probe_options(step, params),
+        step.command(step.tool(tools, "probe_rs", "probe-rs", backend="probe-rs"), "gdb", *probe_options(step, params),
                      "--gdb-connection-string", f"localhost:{port}", background=True)
-    step.command(step.tool(tools, "gdb", "arm-none-eabi-gdb"), path, "-ex", f"target extended-remote localhost:{port}")
+    step.command(step.tool(tools, "gdb", "arm-none-eabi-gdb", backend=selected), path, "-ex", f"target extended-remote localhost:{port}")
 
 
 def observe(step, args, config, params, tools, artifacts):
@@ -293,7 +323,7 @@ def observe(step, args, config, params, tools, artifacts):
         if not isinstance(command, list) or not command or not all(isinstance(word, str) and word for word in command):
             step.need("指定 workflow.jlink.observe_argv，包含 RTT/SWO 客户端程序和连接参数")
         else:
-            step.command(step.tool({}, "observe_argv", command[0]), *command[1:])
+            step.command(step.tool(tools, "observe_argv", command[0]), *command[1:])
     else:
         step.command(step.tool(tools, "openocd", "openocd"), *openocd_options(step, params),
                      "-c", "init; reset halt; arm semihosting enable; resume")
@@ -342,7 +372,7 @@ def main(argv=None) -> int:
         if not args.workspace.is_dir():
             raise ValueError("工作区应为目录")
         config = section(read_object(args.workspace / ".embeddedskills" / "config.json"), "workflow")
-        tools = section(read_object(Path(__file__).resolve().parents[1] / "config.json"), "tools")
+        tools = load_env_config("workflow")
         projects, artifacts = discover(args.workspace)
         steps = [plan_build(args, config, tools, projects)]
         steps.extend(plan_probe(stage, args, config, tools, artifacts) for stage in STAGES[1:])
@@ -359,8 +389,10 @@ def main(argv=None) -> int:
             ]
         payload = {"status": "ok", "action": action, "summary": "只读检查完成", "details": details}
     except (OSError, ValueError, TypeError, KeyError, ET.ParseError) as exc:
-        payload = {"status": "error", "action": action, "summary": str(exc), "details": {},
-                   "error": {"code": "invalid_workflow_input", "message": str(exc)}}
+        err_code = exc.code if isinstance(exc, EnvConfigError) else "invalid_workflow_input"
+        payload = {"status": "error", "action": action, "summary": str(exc),
+                   "details": exc.details if isinstance(exc, EnvConfigError) else {},
+                   "error": {"code": err_code, "message": str(exc)}}
     if as_json:
         sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(payload, ensure_ascii=False, indent=2))

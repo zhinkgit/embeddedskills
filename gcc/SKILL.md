@@ -21,23 +21,19 @@ Windows 或 Linux，Python 3.10+、CMake、工程的生成器与 ARM GCC 工具�
 
 ## 配置
 
-### 环境级配置（skill/config.json）
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创建）包含环境级配置，工具未加入 PATH 时可在此配置 `cmake_exe`：
+若 `cmake` 已在 `PATH` 中，无需配置。否则参考本目录 `config.example.json` 将片段合并进 `~/.embeddedskills/config.json`（支持 `EMBEDDEDSKILLS_CONFIG` 或 `--config` 覆写）：
 
 ```json
 {
-  "cmake_exe": "cmake",
-  "toolchain_prefix": "arm-none-eabi-",
-  "toolchain_path": "",
-  "operation_mode": 1
+  "tools": {
+    "cmake": "cmake"
+  }
 }
 ```
 
-- `cmake_exe`：cmake 可执行文件路径，默认从 PATH 查找
-- `toolchain_prefix`：工具链前缀，默认 `arm-none-eabi-`，用于定位 size 等工具
-- `toolchain_path`：工具链 bin 目录，为空时从 PATH 查找
-- `operation_mode`：`1` 直接执行 / `2` 输出风险摘要但不阻塞 / `3` 执行前确认
+- `tools.cmake`（或 `gcc.cmake_exe`）：`cmake` 可执行文件路径或命令名，默认从 `PATH` 查找（`gcc_size.py` 的 `--toolchain-prefix`/`--toolchain-path` 仅作 CLI 参数使用）
 
 ### 工程级配置（workspace/.embeddedskills/config.json）
 
@@ -65,7 +61,7 @@ skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创�
 3. .embeddedskills/state/gcc.json（上次构建记录）
 4. 搜索/询问
 
-工具路径依次读取 CLI、本机配置和 PATH。
+工具路径依次读取 CLI、`~/.embeddedskills/config.json`（`gcc.cmake_exe` → `tools.cmake`）和系统 `PATH`。
 
 冲突解决规则：同一参数存在多个来源时，以序号最小的来源为准；高序号来源仅在低序号来源未提供该参数时生效。例如：CLI 已指定 `--preset Debug`，则忽略 .embeddedskills/state/gcc.json 中记录的上次 preset。
 
@@ -83,14 +79,13 @@ skill 目录下的 `config.json`（可按需从 `config.example.json` 复制创�
 
 ## 执行流程
 
-1. 读取 `config.json`，确认 `cmake_exe` 路径有效
+1. 工具路径按 `CLI → ~/.embeddedskills/config.json (gcc.cmake_exe → tools.cmake) → PATH` 自动解析
 2. 未提供有效子命令时默认执行 `scan`
 3. 未提供工程路径时先执行 `scan` 搜索工程
 4. 发现多个工程或多个 preset 时列出选项让用户选择，绝不自动猜测
-5. `configure/build/rebuild/clean` 按 `operation_mode` 决定是否需要确认
-6. `build` 前自动检测是否已 configure，未配置时提示先执行 configure
-7. `build/rebuild` 成功后返回 `elf_file`，供 `jlink/openocd` 继续使用
-8. `size` 默认分析最近一次构建产物的 .elf 文件
+5. `build` 前自动检测是否已 configure，未配置时提示先执行 configure
+6. `build/rebuild` 成功后返回 `elf_file`，供 `jlink/openocd` 继续使用
+7. `size` 默认分析最近一次构建产物的 .elf 文件
 
 ## 脚本调用
 

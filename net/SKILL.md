@@ -21,7 +21,7 @@ Windows 或 Linux，Python 3.10+。抓包和分析需要 Wireshark CLI 与对应
 ## 脚本与配置路径
 
 - 脚本目录: `<skill-dir>/scripts/`
-- 环境级配置: `<skill-dir>/config.json`（仅工具路径）
+- 用户级环境配置: `~/.embeddedskills/config.json` 的 `net` 段（仅 Wireshark 工具路径，支持 `EMBEDDEDSKILLS_CONFIG` 覆写；`ping`/`scan` 与不带 `--tshark` 的 `iface` 不读取）
 - 工程级配置: `<workspace>/.embeddedskills/config.json`（网络参数）
 - 协议参考: `<skill-dir>/references/common_protocols.json`
 
@@ -37,14 +37,16 @@ Windows 或 Linux，Python 3.10+。抓包和分析需要 Wireshark CLI 与对应
 
 ## 配置
 
-### 环境级配置 (`skill/config.json`)
+### 用户级环境配置（`~/.embeddedskills/config.json`）
 
-仅保留工具路径相关的环境级配置：
+若 `tshark` / `capinfos` 已在 `PATH` 或 Windows Wireshark 默认目录下，无需配置。否则参考本目录 `config.example.json` 将 `net` 段合并进 `~/.embeddedskills/config.json`：
 
 ```json
 {
-  "tshark_exe": "tshark",
-  "capinfos_exe": "capinfos"
+  "net": {
+    "tshark_exe": "tshark",
+    "capinfos_exe": "capinfos"
+  }
 }
 ```
 

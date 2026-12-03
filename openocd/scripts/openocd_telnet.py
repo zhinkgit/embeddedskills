@@ -19,8 +19,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from openocd_runtime import (
+    EnvConfigError,
     hidden_subprocess_kwargs,
+    load_env_config,
     load_project_config,
+    resolve_port_param,
+    resolve_tool,
     save_project_config,
     load_workspace_state,
     get_state_entry,
@@ -356,15 +360,15 @@ def resolve_openocd_params(args, project_config: dict, state_lookup: dict) -> di
 def main():
     parser = ArgumentParser(description="OpenOCD Telnet 调试命令")
     parser.add_argument("action", choices=ALL_ACTIONS)
-    parser.add_argument("--exe", default="openocd", help="openocd 路径")
+    parser.add_argument("--exe", default=None, help="openocd 路径")
     parser.add_argument("--board", default=None, help="board 配置文件")
     parser.add_argument("--interface", default=None, help="interface 配置文件")
     parser.add_argument("--target", default=None, help="target 配置文件")
     parser.add_argument("--search", default="", help="额外配置脚本搜索目录")
     parser.add_argument("--adapter-speed", default=None, help="调试速率 kHz")
     parser.add_argument("--transport", default=None, choices=["", "swd", "jtag"], help="传输协议")
-    parser.add_argument("--gdb-port", type=int, default=3333, help="GDB 端口")
-    parser.add_argument("--telnet-port", type=int, default=4444, help="Telnet 端口")
+    parser.add_argument("--gdb-port", type=int, default=None, help="GDB 端口")
+    parser.add_argument("--telnet-port", type=int, default=None, help="Telnet 端口")
     parser.add_argument("--address", default="", help="地址（read-mem/write-mem/bp/rbp/run-to 用）")
     parser.add_argument("--length", type=int, default=16, help="读取长度（read-mem 用，单位为 width 数量）")
     parser.add_argument("--value", default="", help="写入值（write-mem 用）")
@@ -372,6 +376,7 @@ def main():
     parser.add_argument("--count", type=int, default=1, help="单步次数（step 用）")
     parser.add_argument("--timeout-ms", type=int, default=2000, help="run-to 等待超时毫秒数")
     parser.add_argument("--bp-length", type=int, default=2, help="断点长度（bp 用，Thumb=2/ARM=4）")
+    parser.add_argument("--config", default=None, help="环境配置文件路径（默认读取 ~/.embeddedskills/config.json）")
     parser.add_argument("--workspace", default=None, help="workspace 根目录，默认当前目录")
     parser.add_argument("--json", action="store_true", dest="as_json")
 
@@ -387,8 +392,50 @@ def main():
         "target": get_state_entry(state, "last_debug").get("target") or get_state_entry(state, "last_flash").get("target"),
         "adapter_speed": get_state_entry(state, "last_debug").get("adapter_speed") or get_state_entry(state, "last_flash").get("adapter_speed"),
         "transport": get_state_entry(state, "last_debug").get("transport") or get_state_entry(state, "last_flash").get("transport"),
+        "gdb_port": get_state_entry(state, "last_debug").get("gdb_port"),
+        "telnet_port": get_state_entry(state, "last_debug").get("telnet_port"),
     }
     oc_params = resolve_openocd_params(args, project_config, state_lookup)
+    try:
+        env_cfg = load_env_config("openocd", cli_config=args.config)
+        exe, _ = resolve_tool(
+            env_cfg,
+            tool_key="openocd",
+            backend_skill="openocd",
+            cli_value=args.exe,
+            required=True,
+        )
+        gdb_port, _ = resolve_port_param(
+            cli_value=args.gdb_port,
+            project_config=project_config,
+            env_cfg=env_cfg,
+            key="gdb_port",
+            default=3333,
+            allow_zero=True,
+            state_record=state_lookup,
+        )
+        telnet_port, _ = resolve_port_param(
+            cli_value=args.telnet_port,
+            project_config=project_config,
+            env_cfg=env_cfg,
+            key="telnet_port",
+            default=4444,
+            allow_zero=False,
+            state_record=state_lookup,
+        )
+        search = args.search or env_cfg.section.get("scripts_dir", "")
+    except EnvConfigError as exc:
+        result = {
+            "status": "error", "action": args.action,
+            "summary": exc.message,
+            "details": exc.details,
+            "error": {"code": exc.code, "message": exc.message},
+        }
+        if args.as_json:
+            output_json(result)
+        else:
+            print(f"错误: {exc.message}", file=sys.stderr, flush=True)
+        sys.exit(1)
 
     # 使用解析后的参数
     board = oc_params["board"]
@@ -433,16 +480,16 @@ def main():
 
     # 构建 OpenOCD 命令并启动
     cmd = build_openocd_cmd(
-        exe=args.exe, board=board or "", interface=interface or "", target=target or "",
-        search=args.search, adapter_speed=adapter_speed or "", transport=transport or "",
-        gdb_port=args.gdb_port, telnet_port=args.telnet_port,
+        exe=exe, board=board or "", interface=interface or "", target=target or "",
+        search=search, adapter_speed=adapter_speed or "", transport=transport or "",
+        gdb_port=gdb_port, telnet_port=telnet_port,
     )
 
     proc = None
     telnet = None
     try:
         proc = start_openocd_server(cmd)
-        ready, errors = wait_server_ready(proc, args.telnet_port)
+        ready, errors = wait_server_ready(proc, telnet_port)
 
         if not ready:
             error_msg = "; ".join(errors) if errors else "OpenOCD 启动失败或超时"
@@ -457,7 +504,7 @@ def main():
             sys.exit(1)
 
         # 连接 Telnet
-        telnet = TelnetConnection(port=args.telnet_port)
+        telnet = TelnetConnection(port=telnet_port)
         telnet.connect()
 
         # 执行调试命令
@@ -481,7 +528,7 @@ def main():
     except FileNotFoundError:
         result = {
             "status": "error", "action": args.action,
-            "error": {"code": "exe_not_found", "message": f"openocd 不存在或不在 PATH 中: {args.exe}"},
+            "error": {"code": "exe_not_found", "message": f"openocd 不存在或不在 PATH 中: {exe}"},
         }
         if args.as_json:
             output_json(result)

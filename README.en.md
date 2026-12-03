@@ -192,9 +192,12 @@ All scripts return a unified JSON structure that AI parses directly for status, 
 **Configuration sources in resolution order**
 
 ```
-Tool paths          CLI → skill/config.json → PATH
+Tool paths          CLI → ~/.embeddedskills/config.json (<skill> section → tools section) → PATH
 Project parameters  CLI → .embeddedskills/config.json → .embeddedskills/state/<skill>.json → discovery or defaults
+Probes & ports      CLI → .embeddedskills/config.json → ~/.embeddedskills/config.json → state or defaults
 ```
+
+> Override the user environment config path via `EMBEDDEDSKILLS_CONFIG`; see [`docs/config.example.json`](docs/config.example.json) for a full template. `<SKILL_DIR>/config.json` is no longer read automatically.
 
 **Unified Log Directories:**
 

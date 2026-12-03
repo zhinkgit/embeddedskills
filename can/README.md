@@ -21,21 +21,9 @@
 
 ## 配置
 
-### 环境级配置 (`config.json`)
+### 环境级配置
 
-如需自定义本机配置，复制 `config.example.json` 为 `config.json`（仅保留 slcan 相关的环境级配置）：
-
-```json
-{
-  "slcan_serial_port": "",
-  "slcan_serial_baudrate": 115200
-}
-```
-
-| 字段 | 必填 | 说明 |
-|------|------|------|
-| `slcan_serial_port` | 否 | slcan 场景的串口号 |
-| `slcan_serial_baudrate` | 否 | slcan 场景的串口速率，默认 115200 |
+`can` skill 无本机环境级配置项，所有参数均通过 CLI 或工作区 `.embeddedskills/config.json` 管理。
 
 ### 工程级配置 (`.embeddedskills/config.json`)
 
@@ -96,7 +84,6 @@
 can/
 ├── README.md
 ├── SKILL.md
-├── config.example.json
 ├── scripts/
 │   ├── can_runtime.py
 │   ├── can_scan.py

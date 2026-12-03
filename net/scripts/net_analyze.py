@@ -13,16 +13,12 @@ sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="repla
 
 from net_runtime import (
     decode_text,
-    load_local_config,
-    resolve_tool_path,
+    load_env_config,
+    resolve_net_tool,
     ArgumentParser,
     run_cli,
     output_json,
 )
-
-
-def load_config():
-    return load_local_config()
 
 
 def run_cmd(cmd, timeout=30):
@@ -236,14 +232,16 @@ def main():
         output_json(error)
         sys.exit(1)
 
-    config = load_config()
-    tshark_exe = resolve_tool_path(
-        config.get("tshark_exe"),
-        "tshark.exe" if sys.platform == "win32" else "tshark",
+    env_cfg = load_env_config("net")
+    tshark_exe, _ = resolve_net_tool(
+        env_cfg,
+        key="tshark_exe",
+        default_name="tshark.exe" if sys.platform == "win32" else "tshark",
     )
-    capinfos_exe = resolve_tool_path(
-        config.get("capinfos_exe"),
-        "capinfos.exe" if sys.platform == "win32" else "capinfos",
+    capinfos_exe, _ = resolve_net_tool(
+        env_cfg,
+        key="capinfos_exe",
+        default_name="capinfos.exe" if sys.platform == "win32" else "capinfos",
     )
 
     filtered_input = ""

@@ -81,16 +81,6 @@ def save_json_file(path: str | Path, data: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def load_local_config() -> dict:
-    """加载 skill/config.json（环境级配置）"""
-    return load_json_file(SKILL_DIR / "config.json")
-
-
-def save_local_config(data: dict) -> None:
-    """保存环境级配置到 skill/config.json"""
-    save_json_file(SKILL_DIR / "config.json", data)
-
-
 def workspace_root(workspace: str | None = None) -> Path:
     if not is_missing(workspace):
         return Path(str(workspace)).expanduser().resolve()
@@ -315,7 +305,6 @@ def get_serial_config(
     获取串口配置，按优先级解析参数。
     返回 (config_dict, sources_dict)
     """
-    local_cfg = load_local_config()
     proj_cfg = load_project_config(workspace)
     state = load_workspace_state(workspace)
 

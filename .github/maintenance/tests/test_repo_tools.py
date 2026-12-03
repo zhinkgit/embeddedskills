@@ -12,6 +12,7 @@ if str(MAINTENANCE_DIR) not in sys.path:
 from package_release import build_archives, write_checksums  # noqa: E402
 from repo_checks import (  # noqa: E402
     check_i18n_entrypoints,
+    check_shared_env_config,
     check_skill_metadata,
     local_link_target,
     matching_files,
@@ -100,6 +101,25 @@ class RepositoryCheckTests(unittest.TestCase):
             errors = check_i18n_entrypoints(root)
             self.assertIn("README.md does not list skill: can", errors)
             self.assertIn("README.en.md does not list skill: can", errors)
+
+    def test_shared_env_config_check_handles_matching_missing_and_drifted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("keil", "gcc"):
+                (root / name / "scripts").mkdir(parents=True)
+            (root / "keil" / "scripts" / "_env_config.py").write_bytes(b"a = 1\r\nb = 2\r\n")
+            (root / "gcc" / "scripts" / "_env_config.py").write_bytes(b"a = 1\nb = 2\n")
+            self.assertEqual(check_shared_env_config(root, ("keil", "gcc")), [])
+
+            (root / "gcc" / "scripts" / "_env_config.py").write_text("a = 999\n", encoding="utf-8")
+            drifted = check_shared_env_config(root, ("keil", "gcc"))
+            self.assertEqual(len(drifted), 1)
+            self.assertIn("differs from keil/scripts/_env_config.py", drifted[0])
+
+            (root / "gcc" / "scripts" / "_env_config.py").unlink()
+            missing = check_shared_env_config(root, ("keil", "gcc"))
+            self.assertEqual(len(missing), 1)
+            self.assertIn("missing shared environment config helper", missing[0])
 
 
 class ReleasePackageTests(unittest.TestCase):
