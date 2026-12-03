@@ -456,7 +456,7 @@ class ReleaseHelperTests(unittest.TestCase):
             self.assertIn("uploaded 1 missing", msg)
             upload_cmd = calls[-1]
             self.assertEqual(upload_cmd[:3], ["release", "upload", "v0.3.0"])
-            self.assertIn(str(dist_dir / "SHA256SUMS"), upload_cmd)
+            self.assertIn(str((dist_dir / "SHA256SUMS").resolve()), upload_cmd)
             self.assertNotIn("--clobber", upload_cmd)
 
             # 3. Existing draft already complete -> idempotent no-op
