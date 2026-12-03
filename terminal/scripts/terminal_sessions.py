@@ -37,7 +37,14 @@ def write_json(path: Path, data: dict):
             temporary.unlink()
             raise
     try:
-        temporary.replace(path)
+        for attempt in range(10):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 9:
+                    raise
+                time.sleep(0.025)
     finally:
         temporary.unlink(missing_ok=True)
 

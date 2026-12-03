@@ -365,6 +365,15 @@ def _is_usable_executable_file(path: Path) -> bool:
     return os.access(path, os.X_OK)
 
 
+def _accept_which_hit(found: str | None, which_fn) -> str | None:
+    if not found:
+        return None
+    resolved = Path(found).resolve()
+    if which_fn is shutil.which and not _is_usable_executable_file(resolved):
+        return None
+    return str(resolved)
+
+
 def resolve_executable(
     raw_value: Any,
     *,
@@ -397,9 +406,9 @@ def resolve_executable(
         else:
             candidate = expanded.resolve()
 
-        found = which_fn(str(candidate))
+        found = _accept_which_hit(which_fn(str(candidate)), which_fn)
         if found:
-            return str(Path(found).resolve())
+            return found
         if _is_usable_executable_file(candidate):
             return str(candidate)
         raise EnvConfigError(
@@ -411,9 +420,9 @@ def resolve_executable(
             config_path=str(config_path) if config_path else None,
         )
 
-    found = which_fn(raw_value)
+    found = _accept_which_hit(which_fn(raw_value), which_fn)
     if found:
-        return str(Path(found).resolve())
+        return found
     raise EnvConfigError(
         "tool_not_found",
         f"指定的命令未在 PATH 中找到：{raw_value}（来源：{source}）",
@@ -486,9 +495,9 @@ def resolve_tool(
     for cand in eff_candidates:
         if not cand:
             continue
-        found = which_fn(cand)
+        found = _accept_which_hit(which_fn(cand), which_fn)
         if found:
-            return str(Path(found).resolve()), f"path:{cand}"
+            return found, f"path:{cand}"
 
     if required:
         label = tool_key or (eff_keys[0] if eff_keys else "executable")
@@ -544,9 +553,9 @@ def _find_eide_in_dir(
             candidates.extend([builder_dir / name, builder_dir / "bin" / name])
 
     for cand in candidates:
-        found = which_fn(str(cand))
+        found = _accept_which_hit(which_fn(str(cand)), which_fn)
         if found:
-            return str(Path(found).resolve())
+            return found
         if _is_usable_executable_file(cand):
             return str(cand.resolve())
 
