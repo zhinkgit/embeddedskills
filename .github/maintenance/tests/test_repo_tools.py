@@ -1,4 +1,6 @@
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,13 @@ if str(MAINTENANCE_DIR) not in sys.path:
     sys.path.insert(0, str(MAINTENANCE_DIR))
 
 from package_release import build_archives, write_checksums  # noqa: E402
+from release_helper import (  # noqa: E402
+    ensure_not_published,
+    reconcile_draft_release,
+    resolve_remote_tag_sha,
+    validate_release_tag,
+    verify_manifest,
+)
 from repo_checks import (  # noqa: E402
     check_i18n_entrypoints,
     check_shared_env_config,
@@ -313,6 +322,180 @@ class ReleasePackageTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 build_archives(root, root / "dist", "1.0.0")
+
+
+class ReleaseHelperTests(unittest.TestCase):
+    def _build_fixture(self, base: Path, version: str = "0.3.0") -> tuple[Path, Path]:
+        root = base / "repo"
+        for name in ("alpha", "beta"):
+            skill = root / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+        (root / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        dist_dir = base / "dist"
+        archives = build_archives(root, dist_dir, version)
+        write_checksums(dist_dir, archives)
+        return root, dist_dir
+
+    def test_validate_release_tag_requires_strict_semver(self) -> None:
+        self.assertEqual(validate_release_tag("v0.3.0"), "0.3.0")
+        self.assertEqual(validate_release_tag("v12.0.1"), "12.0.1")
+        for bad in ("v", "0.3.0", "v0.3", "v01.0.0", "v0.3.0-rc1", "v0.3.0 "):
+            with self.subTest(tag=bad):
+                with self.assertRaises(ValueError):
+                    validate_release_tag(bad)
+
+    def test_resolve_remote_tag_sha_dereferences_annotated_tag(self) -> None:
+        responses = {
+            ("api", "repos/o/r/git/ref/tags/v0.3.0"): subprocess.CompletedProcess(
+                ["gh"], 0, json.dumps({"object": {"type": "tag", "sha": "tag111"}}), ""
+            ),
+            ("api", "repos/o/r/git/tags/tag111"): subprocess.CompletedProcess(
+                ["gh"], 0, json.dumps({"object": {"type": "commit", "sha": "commit222"}}), ""
+            ),
+        }
+
+        def runner(args, *, check=True):
+            return responses[tuple(args)]
+
+        self.assertEqual(resolve_remote_tag_sha("o/r", "v0.3.0", runner=runner), "commit222")
+
+    def test_ensure_not_published_distinguishes_404_published_and_errors(self) -> None:
+        def ok_published(args, *, check=True):
+            return subprocess.CompletedProcess(["gh"], 0, "HTTP/2.0 200 OK\n{}", "")
+
+        def missing_404(args, *, check=True):
+            return subprocess.CompletedProcess(
+                ["gh"], 1, "HTTP/2.0 404 Not Found\n{}", "gh: Not Found (HTTP 404)"
+            )
+
+        def auth_error(args, *, check=True):
+            return subprocess.CompletedProcess(
+                ["gh"], 1, "HTTP/2.0 403 Forbidden\n{}", "gh: Forbidden (HTTP 403)"
+            )
+
+        ensure_not_published("o/r", "v0.3.0", runner=missing_404)
+        with self.assertRaisesRegex(RuntimeError, "already published"):
+            ensure_not_published("o/r", "v0.3.0", runner=ok_published)
+        with self.assertRaisesRegex(RuntimeError, "403"):
+            ensure_not_published("o/r", "v0.3.0", runner=auth_error)
+
+    def test_verify_manifest_accepts_exact_set_and_rejects_extra_or_tampered_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root, dist_dir = self._build_fixture(Path(directory), "0.3.0")
+            verified = verify_manifest(root, dist_dir, "0.3.0")
+            self.assertEqual(
+                sorted(verified),
+                [
+                    "SHA256SUMS",
+                    "embeddedskills-0.3.0.zip",
+                    "embeddedskills-alpha-0.3.0.zip",
+                    "embeddedskills-beta-0.3.0.zip",
+                ],
+            )
+
+            extra = dist_dir / "stray.txt"
+            extra.write_text("oops", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "do not match expected release files"):
+                verify_manifest(root, dist_dir, "0.3.0")
+            extra.unlink()
+
+            (dist_dir / "embeddedskills-alpha-0.3.0.zip").write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_manifest(root, dist_dir, "0.3.0")
+
+    def test_reconcile_draft_release_handles_create_backfill_idempotent_and_rejects_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root, dist_dir = self._build_fixture(Path(directory), "0.3.0")
+            verified = verify_manifest(root, dist_dir, "0.3.0")
+            sha = "abc123"
+            calls: list[list[str]] = []
+
+            def make_runner(releases_payload, *, remote_sha=sha):
+                def runner(args, *, check=True):
+                    calls.append(list(args))
+                    if args[:2] == ["api", "repos/o/r/git/ref/tags/v0.3.0"]:
+                        return subprocess.CompletedProcess(
+                            ["gh"],
+                            0,
+                            json.dumps({"object": {"type": "commit", "sha": remote_sha}}),
+                            "",
+                        )
+                    if args[:3] == ["api", "--paginate", "--slurp"]:
+                        return subprocess.CompletedProcess(
+                            ["gh"], 0, json.dumps([releases_payload]), ""
+                        )
+                    return subprocess.CompletedProcess(["gh"], 0, "", "")
+
+                return runner
+
+            # 1. Create new draft when none exists
+            calls.clear()
+            msg = reconcile_draft_release(
+                repo="o/r", tag="v0.3.0", expected_sha=sha, root=root, dist_dir=dist_dir,
+                runner=make_runner([]),
+            )
+            self.assertIn("created draft release v0.3.0", msg)
+            create_cmd = calls[-1]
+            self.assertEqual(create_cmd[:3], ["release", "create", "v0.3.0"])
+            self.assertIn("--draft", create_cmd)
+            self.assertIn("--verify-tag", create_cmd)
+            self.assertNotIn("--clobber", create_cmd)
+
+            # 2. Existing draft missing one asset -> upload only missing without --clobber
+            calls.clear()
+            partial_assets = [
+                {"name": name, "digest": f"sha256:{digest}"}
+                for name, (_, digest) in verified.items()
+                if name != "SHA256SUMS"
+            ]
+            msg = reconcile_draft_release(
+                repo="o/r", tag="v0.3.0", expected_sha=sha, root=root, dist_dir=dist_dir,
+                runner=make_runner([{"tag_name": "v0.3.0", "draft": True, "assets": partial_assets}]),
+            )
+            self.assertIn("uploaded 1 missing", msg)
+            upload_cmd = calls[-1]
+            self.assertEqual(upload_cmd[:3], ["release", "upload", "v0.3.0"])
+            self.assertIn(str(dist_dir / "SHA256SUMS"), upload_cmd)
+            self.assertNotIn("--clobber", upload_cmd)
+
+            # 3. Existing draft already complete -> idempotent no-op
+            calls.clear()
+            all_assets = [
+                {"name": name, "digest": f"sha256:{digest}"}
+                for name, (_, digest) in verified.items()
+            ]
+            msg = reconcile_draft_release(
+                repo="o/r", tag="v0.3.0", expected_sha=sha, root=root, dist_dir=dist_dir,
+                runner=make_runner([{"tag_name": "v0.3.0", "draft": True, "assets": all_assets}]),
+            )
+            self.assertIn("no upload needed", msg)
+            self.assertEqual(len(calls), 2)
+
+            # 4. Existing draft asset digest mismatch -> refuse
+            bad_assets = [
+                {"name": name, "digest": "sha256:0000" if name == "SHA256SUMS" else f"sha256:{digest}"}
+                for name, (_, digest) in verified.items()
+            ]
+            with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+                reconcile_draft_release(
+                    repo="o/r", tag="v0.3.0", expected_sha=sha, root=root, dist_dir=dist_dir,
+                    runner=make_runner([{"tag_name": "v0.3.0", "draft": True, "assets": bad_assets}]),
+                )
+
+            # 5. Published release -> refuse overwrite
+            with self.assertRaisesRegex(RuntimeError, "already published"):
+                reconcile_draft_release(
+                    repo="o/r", tag="v0.3.0", expected_sha=sha, root=root, dist_dir=dist_dir,
+                    runner=make_runner([{"tag_name": "v0.3.0", "draft": False, "assets": all_assets}]),
+                )
+
+            # 6. Tag moved -> refuse
+            with self.assertRaisesRegex(RuntimeError, "moved during workflow"):
+                reconcile_draft_release(
+                    repo="o/r", tag="v0.3.0", expected_sha=sha, root=root, dist_dir=dist_dir,
+                    runner=make_runner([], remote_sha="other999"),
+                )
 
 
 if __name__ == "__main__":

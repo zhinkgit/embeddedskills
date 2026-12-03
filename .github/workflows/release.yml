@@ -4,44 +4,97 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing remote release tag to retry (e.g. v0.3.0)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Publish release
+  prepare:
+    name: Prepare release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # Required to create or update the GitHub release.
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: Validate repository
-        run: python .github/maintenance/repo_checks.py
-      - name: Run tests
-        run: python .github/maintenance/run_tests.py
-      - name: Build release archives
-        run: python .github/maintenance/package_release.py --version "${GITHUB_REF_NAME#v}"
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS
-      - name: Publish GitHub release
+      - name: Resolve and validate remote tag
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          EXPECTED_PUSH_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
         shell: bash
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+          args=(--repo "$RELEASE_REPO" --tag "$RELEASE_TAG")
+          if [ -n "$EXPECTED_PUSH_SHA" ]; then
+            args+=(--expected-sha "$EXPECTED_PUSH_SHA")
           fi
+          python .github/maintenance/release_helper.py prepare "${args[@]}"
+
+  validate:
+    name: Validate
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_validate.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  publish:
+    name: Prepare draft release
+    needs: [prepare, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # Required to create or update the draft GitHub release.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build release archives
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: python .github/maintenance/package_release.py --output dist-release --version "$RELEASE_VERSION"
+      - name: Verify checksums and manifest
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          (cd dist-release && sha256sum --check SHA256SUMS)
+          python .github/maintenance/release_helper.py verify-manifest --dist dist-release --version "$RELEASE_VERSION"
+      - name: Create or reconcile draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+        shell: bash
+        run: >-
+          python .github/maintenance/release_helper.py publish-draft
+          --repo "$RELEASE_REPO"
+          --tag "$RELEASE_TAG"
+          --expected-sha "$RELEASE_SHA"
+          --dist dist-release

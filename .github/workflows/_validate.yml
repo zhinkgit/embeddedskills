@@ -1,0 +1,43 @@
+name: Validate
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref or commit SHA to check out (defaults to triggering ref)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Validate repository
+        run: python .github/maintenance/repo_checks.py
+      - name: Install SSH integration test dependency
+        run: python -m pip install asyncssh==2.24.1
+      - name: Verify SSH integration test prerequisites
+        run: >-
+          python -c "import shutil, asyncssh;
+          missing = [cmd for cmd in ('ssh', 'scp') if not shutil.which(cmd)];
+          assert not missing, f'missing commands: {missing}'"
+      - name: Run tests
+        run: python .github/maintenance/run_tests.py
