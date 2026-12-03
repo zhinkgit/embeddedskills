@@ -351,6 +351,9 @@ def _is_explicit_path(raw: str) -> bool:
     return False
 
 
+_REAL_SHUTIL_WHICH = shutil.which
+
+
 def _windows_executable_suffixes() -> frozenset[str]:
     raw = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
     suffixes = {part.strip().lower() for part in raw.split(";") if part.strip()}
@@ -369,7 +372,7 @@ def _accept_which_hit(found: str | None, which_fn) -> str | None:
     if not found:
         return None
     resolved = Path(found).resolve()
-    if which_fn is shutil.which and not _is_usable_executable_file(resolved):
+    if which_fn is _REAL_SHUTIL_WHICH and not _is_usable_executable_file(resolved):
         return None
     return str(resolved)
 
