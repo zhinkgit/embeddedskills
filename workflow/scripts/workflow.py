@@ -290,10 +290,12 @@ def flash(step, args, config, params, tools, artifacts):
         step.command(step.tool(tools, "openocd", "openocd"), *openocd_options(step, params),
                      "-c", f"program {{{path.as_posix()}}} verify reset exit{extra}")
         return
-    fmt = {".elf": "elf", ".axf": "elf", ".hex": "hex", ".bin": "bin"}[path.suffix.lower()]
+    # ELF/AXF 不指定 --binary-format：probe-rs 按芯片默认格式烧录（ESP32 系列为 idf，其余为 elf）。
+    fmt = {".hex": "hex", ".bin": "bin"}.get(path.suffix.lower())
+    image = ["--binary-format", fmt] if fmt else []
     base = ["--base-address", address] if fmt == "bin" else []
     step.command(step.tool(tools, "probe_rs", "probe-rs"), "download", *probe_options(step, params),
-                 "--binary-format", fmt, *base, path)
+                 *image, *base, path)
 
 
 def debug(step, path, params, tools):
