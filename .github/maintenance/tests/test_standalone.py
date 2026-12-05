@@ -234,6 +234,22 @@ with patch.object(transport, "serial_module", return_value=(serial, lister)):
                                           for file in projects.rglob("*") if file.is_file()))
         self.assertFalse((projects / ".embeddedskills").exists())
 
+    def test_workflow_probe_rs_flash_leaves_elf_format_to_the_chip_default(self):
+        config = self.workspace / ".embeddedskills" / "config.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"workflow": {"probe-rs": {"chip": "esp32c3"}}}), encoding="utf-8")
+        self.write_user_config({"tools": {"probe_rs": sys.executable}})
+        for name, expected in (("app.elf", []), ("app.hex", ["--binary-format", "hex"])):
+            with self.subTest(name=name):
+                firmware = self.workspace / name
+                firmware.touch()
+                steps = self.json_cli("workflow", "workflow.py", "plan", "--json", "--build-backend", "gcc",
+                                      "--firmware", str(firmware), "--flash-backend", "probe-rs")["details"]["steps"]
+                flash, = [step for step in steps if step["stage"] == "flash"]
+                self.assertEqual(flash["status"], "ready", flash)
+                self.assertEqual(flash["commands"][0]["argv"][1:], [
+                    "download", "--non-interactive", "--chip", "esp32c3", *expected, str(firmware)])
+
     def test_eide_project_config_precedes_machine_defaults_and_preserves_error_exit(self):
         path = self.workspace / ".embeddedskills" / "config.json"
         path.parent.mkdir()
