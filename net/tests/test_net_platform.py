@@ -32,6 +32,10 @@ class PingTests(unittest.TestCase):
         for output in (
             "Packets: Sent = 4, Received = 3, Lost = 1 (25% loss),\nMinimum = 1ms, Maximum = 4ms, Average = 2ms",
             "数据包: 已发送 = 4，已接收 = 3，丢失 = 1 (25% 丢失)，\n最短 = 1ms，最长 = 4ms，平均 = 2ms",
+            # 繁体中文、日文、德文 Windows（德文的丢包百分比换到下一行）
+            "回覆自 127.0.0.1: 位元組=32 時間=2ms TTL=128\n封包: 已傳送 = 4，已收到 = 3, 已遺失 = 1 (25% 遺失)，\n最小值 = 1ms，最大值 = 4ms，平均 = 2ms",
+            "127.0.0.1 からの応答: バイト数 =32 時間 =2ms TTL=128\nパケット数: 送信 = 4、受信 = 3、損失 = 1 (25% の損失)、\n最小 = 1ms、最大 = 4ms、平均 = 2ms",
+            "Antwort von 127.0.0.1: Bytes=32 Zeit=2ms TTL=128\nPakete: Gesendet = 4, Empfangen = 3, Verloren = 1\n(25% Verlust),\nMinimum = 1ms, Maximum = 4ms, Mittelwert = 2ms",
         ):
             with self.subTest(output=output), patch.object(net_ping.platform, "system", return_value="Windows"), patch.object(
                 net_ping.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
@@ -41,6 +45,7 @@ class PingTests(unittest.TestCase):
             self.assertEqual(result["loss_rate"], "25%")
             self.assertEqual(result["avg_ms"], 2)
             self.assertEqual(run.call_args.args[0], ["ping", "-n", "4", "-w", "1000", "127.0.0.1"])
+            self.assertEqual(run.call_args.kwargs["encoding"], "oem")
 
     def test_packet_loss_is_a_valid_measurement(self):
         with patch.object(net_ping.platform, "system", return_value="Linux"), patch.object(
