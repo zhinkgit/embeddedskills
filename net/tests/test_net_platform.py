@@ -166,6 +166,46 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(interfaces[0]["name"], "Ethernet")
         self.assertEqual(interfaces[0]["ipv4"], "192.0.2.2")
 
+    def test_windows_ipconfig_traditional_chinese(self):
+        output = (
+            "Windows IP 設定\n\n"
+            "乙太網路卡 VMware Network Adapter VMnet1:\n\n"
+            "   描述 . . . . . . . . . . . . . . .: VMware Virtual Ethernet Adapter for VMnet1\n"
+            "   實體位址 . . . . . . . . . . . . .: 00-50-56-C0-00-01\n"
+            "   DHCP 已啟用 . . . . . . . . . . . : 否\n"
+            "   IPv4 位址 . . . . . . . . . . . . : 192.0.2.2(偏好選項) \n"
+            "   子網路遮罩 . . . . . . . . . . . .: 255.255.255.0\n"
+            "   預設閘道 . . . . . . . . . . . . .: 192.0.2.1\n\n"
+            "無線區域網路介面卡 Wi-Fi:\n\n"
+            "   媒體狀態 . . . . . . . . . . . . .: 媒體已中斷連線\n"
+            "   DHCP 已啟用 . . . . . . . . . . . : 是\n"
+        )
+        with patch.object(net_runtime.platform, "system", return_value="Windows"), patch.object(
+            net_runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+        ) as run:
+            interfaces = net_runtime.list_network_interfaces()
+        self.assertEqual(run.call_args.kwargs["encoding"], "oem")
+        self.assertEqual([iface["name"] for iface in interfaces], ["VMware Network Adapter VMnet1", "Wi-Fi"])
+        wired, wireless = interfaces
+        self.assertEqual(wired["type"], "乙太網路卡")
+        self.assertEqual(wired["mac"], "00-50-56-C0-00-01")
+        self.assertEqual((wired["ipv4"], wired["subnet"], wired["gateway"]), ("192.0.2.2", "255.255.255.0", "192.0.2.1"))
+        self.assertEqual((wired["dhcp"], wired["status"]), ("", "up"))
+        self.assertEqual((wireless["dhcp"], wireless["status"]), ("enabled", "down"))
+
+    def test_windows_ipconfig_dhcp_disabled_is_not_enabled(self):
+        output = (
+            "以太网适配器 以太网:\n\n"
+            "   DHCP 已启用 . . . . . . . . . . . : 否\n\n"
+            "Ethernet adapter Ethernet 2:\n\n"
+            "   DHCP Enabled. . . . . . . . . . . : No\n"
+        )
+        with patch.object(net_runtime.platform, "system", return_value="Windows"), patch.object(
+            net_runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+        ):
+            interfaces = net_runtime.list_network_interfaces()
+        self.assertEqual([(iface["name"], iface["dhcp"]) for iface in interfaces], [("以太网", ""), ("Ethernet 2", "")])
+
     def test_missing_failed_and_malformed_commands_are_not_empty_success(self):
         for system in ("Linux", "Windows"):
             with self.subTest(system=system), patch.object(net_runtime.platform, "system", return_value=system):

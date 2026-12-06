@@ -363,7 +363,8 @@ def parse_tshark_interfaces(tshark_exe: str = "tshark") -> list[dict] | None:
 def parse_ipconfig() -> list[dict]:
     """解析 ipconfig /all 获取网络接口信息"""
     result = subprocess.run(
-        ["ipconfig", "/all"], capture_output=True, text=True, encoding="gbk", errors="replace", timeout=10,
+        # ipconfig 按控制台 OEM 代码页输出：简中为 GBK，繁中为 cp950，日文为 cp932
+        ["ipconfig", "/all"], capture_output=True, text=True, encoding="oem", errors="replace", timeout=10,
     )
     if result.returncode != 0:
         raise RuntimeError((result.stderr or result.stdout).strip() or "ipconfig 执行失败")
@@ -375,6 +376,9 @@ def parse_ipconfig() -> list[dict]:
     for line in result.stdout.splitlines():
         # 适配器标题行
         adapter_match = re.match(r"^(\S.*?)\s*适配器\s+(.+?)\s*[:：]", line)
+        if not adapter_match:
+            # 繁中：乙太網路卡 乙太網路: / 無線區域網路介面卡 Wi-Fi:
+            adapter_match = re.match(r"^(\S*?(?:介面卡|網路卡))\s+(.+?)\s*[:：]\s*$", line)
         if not adapter_match:
             adapter_match = re.match(r"^(\S.*?)\s+adapter\s+(.+?)\s*[:：]", line, re.IGNORECASE)
         if adapter_match:
@@ -408,34 +412,36 @@ def parse_ipconfig() -> list[dict]:
         value = value.strip()
         continuation_value = value if sep else line_stripped
 
-        if re.match(r"(媒体状态|Media State)", line_stripped, re.IGNORECASE):
-            if "断开" in line_stripped or "disconnected" in line_stripped.lower():
+        if re.match(r"(媒体状态|媒體狀態|Media State)", line_stripped, re.IGNORECASE):
+            if "断开" in line_stripped or "中斷" in line_stripped or "disconnected" in line_stripped.lower():
                 current["status"] = "down"
             current_label = ""
         elif re.match(r"(描述|Description)", line_stripped, re.IGNORECASE):
             current["description"] = value
             current_label = ""
-        elif re.match(r"(物理地址|Physical Address)", line_stripped, re.IGNORECASE):
+        elif re.match(r"(物理地址|實體位址|Physical Address)", line_stripped, re.IGNORECASE):
             current["mac"] = value
             current_label = ""
-        elif re.match(r"(IPv4 地址|IPv4 Address)", line_stripped, re.IGNORECASE):
+        elif re.match(r"(IPv4 地址|IPv4 位址|IPv4 Address)", line_stripped, re.IGNORECASE):
             ipv4 = re.sub(r"\(.*?\)", "", value).strip()
             if looks_like_ipv4(ipv4):
                 current["ipv4_list"].append(ipv4)
                 current["ipv4"] = current["ipv4_list"][0]
             current_label = "ipv4"
-        elif re.match(r"(子网掩码|Subnet Mask)", line_stripped, re.IGNORECASE):
+        elif re.match(r"(子网掩码|子網路遮罩|Subnet Mask)", line_stripped, re.IGNORECASE):
             if looks_like_ipv4(value):
                 current["subnet_list"].append(value)
                 current["subnet"] = current["subnet_list"][0]
             current_label = "subnet"
-        elif re.match(r"(默认网关|Default Gateway)", line_stripped, re.IGNORECASE):
+        elif re.match(r"(默认网关|預設閘道|Default Gateway)", line_stripped, re.IGNORECASE):
             if looks_like_ip(value):
                 current["gateway_list"].append(value)
                 current["gateway"] = current["gateway_list"][0]
             current_label = "gateway"
-        elif re.match(r"DHCP", line_stripped, re.IGNORECASE) and ("已启用" in line_stripped or "Yes" in line_stripped):
-            current["dhcp"] = "enabled"
+        elif re.match(r"(DHCP 已启用|DHCP 已啟用|DHCP Enabled)", line_stripped, re.IGNORECASE):
+            # 只看取值：“DHCP 已启用 . . . : 否”的标题本身也含“已启用”
+            if value.lower() in {"是", "yes"}:
+                current["dhcp"] = "enabled"
             current_label = ""
         elif current_label == "gateway" and line.startswith(" ") and looks_like_ip(continuation_value):
             current["gateway_list"].append(continuation_value)
