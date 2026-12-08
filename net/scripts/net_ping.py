@@ -19,6 +19,14 @@ from net_runtime import (
 )
 
 
+# Windows 的 ping/tracert 按 OEM 代码页输出（简中 cp936、繁中 cp950、日文 cp932 等），不一定是 GBK。
+WINDOWS_CONSOLE_ENCODING = "oem"
+# 各语言版本 Windows ping 的统计行都是“已发送 = n，已接收 = n，丢失 = n”的顺序，
+# 往返时间行都是“最短 = n ms，最长 = n ms，平均 = n ms”的顺序，标签文字随系统语言变化。
+WINDOWS_STATISTICS = re.compile(r"=\s*(\d+)(?![\d.]|\s*ms)\D+=\s*(\d+)(?![\d.]|\s*ms)\D+=\s*\d+(?![\d.]|\s*ms)")
+WINDOWS_ROUND_TRIP = re.compile(r"=\s*\d+\s*ms\D+=\s*\d+\s*ms\D+=\s*(\d+)\s*ms", re.IGNORECASE)
+
+
 def icmp_ping(target, count=4, timeout_ms=1000):
     """使用系统 ping 命令做 ICMP 测试。"""
     system = platform.system()
@@ -32,7 +40,7 @@ def icmp_ping(target, count=4, timeout_ms=1000):
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True,
-            encoding="gbk" if system == "Windows" else "utf-8", errors="replace",
+            encoding=WINDOWS_CONSOLE_ENCODING if system == "Windows" else "utf-8", errors="replace",
             env={**os.environ, "LC_ALL": "C"}, timeout=count * (timeout_sec + 1) + 10,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -50,6 +58,8 @@ def icmp_ping(target, count=4, timeout_ms=1000):
             m = re.search(r"Sent\s*=\s*(\d+).*Received\s*=\s*(\d+)", line, re.IGNORECASE)
         if not m:
             m = re.search(r"(\d+) packets transmitted,\s*(\d+) (?:packets )?received", line)
+        if not m and system == "Windows":
+            m = WINDOWS_STATISTICS.search(line)
         if m:
             sent = int(m.group(1))
             received = int(m.group(2))
@@ -59,6 +69,8 @@ def icmp_ping(target, count=4, timeout_ms=1000):
         m2 = re.search(r"平均\s*=\s*(\d+)ms", line)
         if not m2:
             m2 = re.search(r"Average\s*=\s*(\d+)ms", line, re.IGNORECASE)
+        if not m2 and system == "Windows":
+            m2 = WINDOWS_ROUND_TRIP.search(line)
         if m2:
             avg_ms = int(m2.group(1))
         linux_rtt = re.search(r"(?:rtt|round-trip) min/avg/max/(?:mdev|stddev)\s*=\s*[\d.]+/([\d.]+)/", line)
@@ -108,7 +120,7 @@ def traceroute(target, timeout_ms=1000):
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True,
-            encoding="gbk" if system == "Windows" else "utf-8", errors="replace",
+            encoding=WINDOWS_CONSOLE_ENCODING if system == "Windows" else "utf-8", errors="replace",
             env={**os.environ, "LC_ALL": "C"}, timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
