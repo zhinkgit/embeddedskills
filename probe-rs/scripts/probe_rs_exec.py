@@ -56,7 +56,8 @@ ERROR_PATTERNS = [
 ]
 
 
-def infer_binary_format(file_path: str) -> str:
+def infer_binary_format(file_path: str) -> str | None:
+    """返回 probe-rs --binary-format 取值；ELF 返回 None，交给 probe-rs 按芯片默认格式处理（如 ESP32 系列为 idf）。"""
     suffix = Path(file_path).suffix.lower()
     if suffix == ".bin":
         return "bin"
@@ -64,7 +65,7 @@ def infer_binary_format(file_path: str) -> str:
         return "hex"
     if suffix == ".uf2":
         return "uf2"
-    return "elf"
+    return None
 
 
 def parse_output(text: str, action: str) -> dict:
@@ -279,7 +280,9 @@ def build_command(action: str, params: dict, args) -> list[str]:
         if not os.path.isfile(params["file"]):
             raise ValueError(f"固件文件不存在: {params['file']}")
         fmt = infer_binary_format(params["file"])
-        cmd = [exe, "download", *build_probe_args(params), "--binary-format", fmt]
+        cmd = [exe, "download", *build_probe_args(params)]
+        if fmt is not None:
+            cmd.extend(["--binary-format", fmt])
         if args.chip_erase:
             cmd.append("--chip-erase")
         if args.verify:
