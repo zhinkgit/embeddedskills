@@ -47,6 +47,38 @@ class PingTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ["ping", "-n", "4", "-w", "1000", "127.0.0.1"])
             self.assertEqual(run.call_args.kwargs["encoding"], "oem")
 
+    def test_windows_russian_rtt_and_reply_lines_do_not_override_packet_stats(self):
+        russian_output = (
+            "Ответ от 127.0.0.1: число байт=32 время=1мсек TTL=128\n"
+            "Статистика Ping для 127.0.0.1:\n"
+            "    Пакетов: отправлено = 4, получено = 3, потеряно = 1\n"
+            "    (25% потерь)\n"
+            "Приблизительное время приема-передачи в мс:\n"
+            "    Минимальное = 1мсек, Максимальное = 4 мсек, Среднее = 2 мсек\n"
+        )
+        uppercase_ms_output = (
+            "Packets: Sent = 4, Received = 3, Lost = 1 (25% loss),\n"
+            "Minimum = 1MS, Maximum = 4MS, Average = 2MS\n"
+        )
+        for output in (russian_output, uppercase_ms_output):
+            with self.subTest(output=output), patch.object(net_ping.platform, "system", return_value="Windows"), patch.object(
+                net_ping.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+            ):
+                result = net_ping.icmp_ping("127.0.0.1", count=4)
+            self.assertTrue(result["reachable"])
+            self.assertEqual((result["sent"], result["received"], result["loss_rate"], result["avg_ms"]), (4, 3, "25%", 2))
+
+        reply_collision_output = (
+            "Ответ от 127.0.0.1: число байт=32 время=1мс TTL=31\n"
+            "    Пакетов: отправлено = 32, получено = 30, потеряно = 2\n"
+            "    Минимальное = 1мсек, Максимальное = 3 мсек, Среднее = 2 мсек\n"
+        )
+        with patch.object(net_ping.platform, "system", return_value="Windows"), patch.object(
+            net_ping.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, reply_collision_output, "")
+        ):
+            result = net_ping.icmp_ping("127.0.0.1", count=32)
+        self.assertEqual((result["sent"], result["received"], result["avg_ms"]), (32, 30, 2))
+
     def test_packet_loss_is_a_valid_measurement(self):
         with patch.object(net_ping.platform, "system", return_value="Linux"), patch.object(
             net_ping.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "4 packets transmitted, 0 received, 100% packet loss", "")
@@ -81,6 +113,7 @@ class PingTests(unittest.TestCase):
             self.assertEqual(len(result["hops"]), 1)
             self.assertEqual(run.call_args.args[0][0], command)
             self.assertEqual(run.call_args.args[0][3], "1.5" if system == "Linux" else "1500")
+            self.assertEqual(run.call_args.kwargs["encoding"], "oem" if system == "Windows" else "utf-8")
 
     def test_missing_traceroute_and_nonzero_exit_are_errors(self):
         with patch.object(net_ping.subprocess, "run", side_effect=FileNotFoundError("missing")):
@@ -210,6 +243,62 @@ class InterfaceTests(unittest.TestCase):
         ):
             interfaces = net_runtime.list_network_interfaces()
         self.assertEqual([(iface["name"], iface["dhcp"]) for iface in interfaces], [("以太网", ""), ("Ethernet 2", "")])
+
+    def test_windows_ipconfig_traditional_chinese_ppp_and_mixed_english_names(self):
+        output = (
+            "Windows IP 設定\n\n"
+            "乙太網路卡 區網:\n\n"
+            "   描述 . . . . . . . . . . . . . . .: Intel NIC\n"
+            "   IPv4 位址 . . . . . . . . . . . . : 192.0.2.10(偏好選項)\n"
+            "   預設閘道 . . . . . . . . . . . . .: 192.0.2.1\n\n"
+            "PPP 介面卡 公司 VPN:\n\n"
+            "   描述 . . . . . . . . . . . . . . .: 公司 VPN\n"
+            "   IPv4 位址 . . . . . . . . . . . . : 198.51.100.20(偏好選項)\n"
+            "   預設閘道 . . . . . . . . . . . . .: 198.51.100.1\n\n"
+            "Ethernet adapter 我的網路卡 2:\n\n"
+            "   IPv4 Address. . . . . . . . . . . : 203.0.113.5\n"
+        )
+        with patch.object(net_runtime.platform, "system", return_value="Windows"), patch.object(
+            net_runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+        ):
+            interfaces = net_runtime.list_network_interfaces()
+        self.assertEqual([(i["type"], i["name"]) for i in interfaces], [
+            ("乙太網路卡", "區網"),
+            ("PPP 介面卡", "公司 VPN"),
+            ("Ethernet", "我的網路卡 2"),
+        ])
+        self.assertEqual(interfaces[0]["description"], "Intel NIC")
+        self.assertEqual(interfaces[0]["ipv4_list"], ["192.0.2.10"])
+        self.assertEqual(interfaces[0]["gateway_list"], ["192.0.2.1"])
+        self.assertEqual(interfaces[1]["ipv4_list"], ["198.51.100.20"])
+        self.assertEqual(interfaces[1]["gateway_list"], ["198.51.100.1"])
+        self.assertEqual(interfaces[2]["ipv4"], "203.0.113.5")
+
+    def test_windows_ipconfig_gateway_continuation_and_dns_isolation(self):
+        output = (
+            "乙太網路卡 乙太網路:\n\n"
+            "   描述 . . . . . . . . . . . . . . .： Intel: Demo\n"
+            "   IPv4 位址 . . . . . . . . . . . . : 192.0.2.2(偏好選項)\n"
+            "                                       192.0.2.3(偏好選項)\n"
+            "   預設閘道 . . . . . . . . . . . . .:\n"
+            "                                       fe80::1%12\n"
+            "                                       192.0.2.1\n"
+            "   DNS 伺服器 . . . . . . . . . . . .: 192.0.2.53\n"
+            "                                       192.0.2.54\n\n"
+            "Ethernet adapter Ethernet 2:\n\n"
+            "   Default Gateway . . . . . . . . . : 198.51.100.1\n"
+            "   DNS Servers . . . . . . . . . . . : 198.51.100.53\n"
+            "                                       198.51.100.54\n"
+        )
+        with patch.object(net_runtime.platform, "system", return_value="Windows"), patch.object(
+            net_runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+        ):
+            interfaces = net_runtime.list_network_interfaces()
+        self.assertEqual(interfaces[0]["description"], "Intel: Demo")
+        self.assertEqual(interfaces[0]["ipv4_list"], ["192.0.2.2", "192.0.2.3"])
+        self.assertEqual(interfaces[0]["gateway"], "fe80::1%12")
+        self.assertEqual(interfaces[0]["gateway_list"], ["fe80::1%12", "192.0.2.1"])
+        self.assertEqual(interfaces[1]["gateway_list"], ["198.51.100.1"])
 
     def test_missing_failed_and_malformed_commands_are_not_empty_success(self):
         for system in ("Linux", "Windows"):

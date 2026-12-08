@@ -23,8 +23,15 @@ from net_runtime import (
 WINDOWS_CONSOLE_ENCODING = "oem"
 # 各语言版本 Windows ping 的统计行都是“已发送 = n，已接收 = n，丢失 = n”的顺序，
 # 往返时间行都是“最短 = n ms，最长 = n ms，平均 = n ms”的顺序，标签文字随系统语言变化。
-WINDOWS_STATISTICS = re.compile(r"=\s*(\d+)(?![\d.]|\s*ms)\D+=\s*(\d+)(?![\d.]|\s*ms)\D+=\s*\d+(?![\d.]|\s*ms)")
-WINDOWS_ROUND_TRIP = re.compile(r"=\s*\d+\s*ms\D+=\s*\d+\s*ms\D+=\s*(\d+)\s*ms", re.IGNORECASE)
+WINDOWS_STATISTICS = re.compile(
+    r"=\s*(\d+)(?![\d.]|\s*ms)\D+=\s*(\d+)(?![\d.]|\s*ms)\D+=\s*(\d+)(?![\d.]|\s*ms)",
+    re.IGNORECASE,
+)
+WINDOWS_ROUND_TRIP = re.compile(
+    r"=\s*\d+\s*(?:ms|мсек|мс)\D+=\s*\d+\s*(?:ms|мсек|мс)\D+=\s*(\d+)\s*(?:ms|мсек|мс)",
+    re.IGNORECASE,
+)
+WINDOWS_TTL_REPLY = re.compile(r"\bttl\s*=", re.IGNORECASE)
 
 
 def icmp_ping(target, count=4, timeout_ms=1000):
@@ -58,8 +65,12 @@ def icmp_ping(target, count=4, timeout_ms=1000):
             m = re.search(r"Sent\s*=\s*(\d+).*Received\s*=\s*(\d+)", line, re.IGNORECASE)
         if not m:
             m = re.search(r"(\d+) packets transmitted,\s*(\d+) (?:packets )?received", line)
-        if not m and system == "Windows":
-            m = WINDOWS_STATISTICS.search(line)
+        if not m and system == "Windows" and sent == 0 and not WINDOWS_TTL_REPLY.search(line):
+            candidate = WINDOWS_STATISTICS.search(line)
+            if candidate:
+                s, r, lost = int(candidate.group(1)), int(candidate.group(2)), int(candidate.group(3))
+                if s == count and r + lost == s:
+                    m = candidate
         if m:
             sent = int(m.group(1))
             received = int(m.group(2))
