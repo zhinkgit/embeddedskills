@@ -33,15 +33,27 @@ def parse_ports(port_str):
     if not port_str:
         return DEFAULT_PORTS
 
+    def port_number(text, part):
+        text = text.strip()
+        if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= 65535:
+            raise ValueError(f"无效的端口: '{part}'，端口应为 1-65535 的整数")
+        return int(text)
+
     ports = set()
     for part in port_str.split(","):
         part = part.strip()
+        if not part:
+            continue
         if "-" in part:
-            start, end = part.split("-", 1)
-            for p in range(int(start), int(end) + 1):
-                ports.add(p)
-        elif part.isdigit():
-            ports.add(int(part))
+            start_text, end_text = part.split("-", 1)
+            start, end = port_number(start_text, part), port_number(end_text, part)
+            if start > end:
+                raise ValueError(f"无效的端口范围: '{part}'，起始端口大于结束端口")
+            ports.update(range(start, end + 1))
+        else:
+            ports.add(port_number(part, part))
+    if not ports:
+        raise ValueError(f"无效的端口列表: '{port_str}'")
     return sorted(ports)
 
 
@@ -117,6 +129,18 @@ def main():
         output_json(error)
         sys.exit(1)
 
+    # 先校验端口，避免把无效值保存进配置、影响之后的扫描
+    try:
+        ports = parse_ports(port_str)
+    except ValueError as exc:
+        error = {
+            "status": "error",
+            "action": "scan",
+            "error": {"code": "invalid_ports", "message": str(exc)},
+        }
+        output_json(error)
+        sys.exit(1)
+
     # 保存确认的配置
     save_project_config(values={
         "target": target,
@@ -124,7 +148,6 @@ def main():
         "scan_ports": port_str,
     })
 
-    ports = parse_ports(port_str)
     open_ports = []
 
     with ThreadPoolExecutor(max_workers=args.concurrent) as pool:
