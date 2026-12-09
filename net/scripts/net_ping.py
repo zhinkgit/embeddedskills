@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """连通性测试工具，支持 ICMP/TCP ping、批量测试和路由追踪。"""
 
+import ipaddress
 import os
 import platform
 import re
@@ -119,6 +120,32 @@ def tcp_ping(target, port, timeout_ms=1000):
         return {"target": target, "port": port, "reachable": False, "error": str(e)}
 
 
+def _ip_addresses(text):
+    """取出文本中所有 IP 地址，兼容 tracert 的 [ip] 和 traceroute 的 (ip)。"""
+    addresses = set()
+    for token in re.split(r"[\s\[\](),]+", text):
+        try:
+            addresses.add(ipaddress.ip_address(token))
+        except ValueError:
+            continue
+    return addresses
+
+
+def _traceroute_destination(target, header_lines):
+    """目标 IP：目标本身是 IP 时直接使用，否则取 tracert/traceroute 标题行里解析出的地址。"""
+    try:
+        return ipaddress.ip_address(target)
+    except ValueError:
+        pass
+    for line in header_lines:
+        for bracketed in re.findall(r"[\[(]([0-9A-Fa-f:.]+)[\])]", line):
+            try:
+                return ipaddress.ip_address(bracketed)
+            except ValueError:
+                continue
+    return None
+
+
 def traceroute(target, timeout_ms=1000):
     """路由追踪。"""
     system = platform.system()
@@ -140,14 +167,18 @@ def traceroute(target, timeout_ms=1000):
         return {"target": target, "hops": [], "error": (result.stderr or result.stdout).strip() or f"{cmd[0]} 退出码 {result.returncode}"}
 
     hops = []
+    header = []
     for line in result.stdout.splitlines():
         m = re.match(r"\s*(\d+)\s+(.+)", line)
         if m:
             hop_num = int(m.group(1))
             rest = m.group(2).strip()
             hops.append({"hop": hop_num, "detail": rest})
+        elif not hops:
+            header.append(line)
 
-    reachable = any(target in hop["detail"] for hop in hops)
+    destination = _traceroute_destination(target, header)
+    reachable = destination is not None and any(destination in _ip_addresses(hop["detail"]) for hop in hops)
     return {"target": target, "hops": hops, "reachable": reachable}
 
 

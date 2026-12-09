@@ -115,6 +115,38 @@ class PingTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][3], "1.5" if system == "Linux" else "1500")
             self.assertEqual(run.call_args.kwargs["encoding"], "oem" if system == "Windows" else "utf-8")
 
+    def traceroute_with_output(self, system, target, output):
+        with patch.object(net_ping.platform, "system", return_value=system), patch.object(
+            net_ping.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+        ):
+            return net_ping.traceroute(target)
+
+    def test_traceroute_to_hostname_compares_resolved_address(self):
+        windows = (
+            "\n在上限 30 個躍點上\n追蹤 one.one.one.one [1.0.0.1] 的路由:\n\n"
+            "  1    <1 ms    <1 ms    <1 ms  192.168.1.1\n"
+            "  2     *        *        *     要求等候逾時。\n"
+            "  3     3 ms     2 ms     2 ms  1.0.0.1\n\n追蹤完成。\n"
+        )
+        linux = (
+            "traceroute to one.one.one.one (1.0.0.1), 30 hops max, 60 byte packets\n"
+            " 1  192.168.1.1  0.412 ms  0.388 ms  0.371 ms\n"
+            " 2  1.0.0.1  2.871 ms  2.840 ms  2.811 ms\n"
+        )
+        for system, output in (("Windows", windows), ("Linux", linux)):
+            with self.subTest(system=system):
+                result = self.traceroute_with_output(system, "one.one.one.one", output)
+                self.assertTrue(result["reachable"], result)
+
+    def test_traceroute_is_not_reachable_through_a_longer_address(self):
+        output = (
+            "\nTracing route to 10.0.0.1 over a maximum of 30 hops\n\n"
+            "  1    <1 ms    <1 ms    <1 ms  10.0.0.12\n"
+            "  2     *        *        *     Request timed out.\n"
+        )
+        result = self.traceroute_with_output("Windows", "10.0.0.1", output)
+        self.assertFalse(result["reachable"], result)
+
     def test_missing_traceroute_and_nonzero_exit_are_errors(self):
         with patch.object(net_ping.subprocess, "run", side_effect=FileNotFoundError("missing")):
             self.assertIn("error", net_ping.traceroute("127.0.0.1"))
