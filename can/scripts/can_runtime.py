@@ -262,7 +262,9 @@ def scan_usb_can_devices() -> list[dict]:
             result = subprocess.run(
                 ["powershell", "-Command",
                  "Get-PnpDevice -Class USB -Status OK | Select-Object -Property InstanceId,FriendlyName | ConvertTo-Json"],
-                capture_output=True, text=True, timeout=10
+                # Windows PowerShell 写管道时用 OEM 代码页（繁中 cp950、简中 cp936 等）；
+                # 不指定编码时 Python 的 UTF-8 模式（3.15 起默认）会解码失败，导致设备列表为空
+                capture_output=True, text=True, encoding="oem", errors="replace", timeout=10
             )
             if result.returncode == 0 and result.stdout.strip():
                 devices = json.loads(result.stdout)
