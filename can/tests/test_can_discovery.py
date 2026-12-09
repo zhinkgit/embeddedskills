@@ -1,5 +1,6 @@
 from contextlib import ExitStack
 from pathlib import Path
+import subprocess
 import sys
 import types
 import unittest
@@ -68,6 +69,30 @@ class CanDiscoveryTests(unittest.TestCase):
         interfaces, error = can_runtime.scan_can_interfaces()
         self.assertIsNone(error)
         self.assertEqual([(item["interface"], item["channel"]) for item in interfaces], [("cansub", "aabbccdd-usb.local@1")])
+
+
+class WindowsUsbScanTests(unittest.TestCase):
+    """Windows PowerShell 按 OEM 代码页输出 JSON，设备名可能含中文。"""
+
+    PNP_JSON = (
+        '[{"InstanceId":"USB\\\\VID_0C72&PID_000C\\\\0001","FriendlyName":"PCAN-USB 介面"},'
+        '{"InstanceId":"USB\\\\ROOT_HUB30\\\\4&1","FriendlyName":"USB 根集線器 (USB 3.0)"}]'
+    ).encode("cp950")
+
+    def fake_run(self, *args, **kwargs):
+        # 模拟 subprocess：按调用方给的编码解码；未指定时按 UTF-8 模式解码（Python 3.15 起默认）
+        encoding = {"oem": "cp950"}.get(kwargs.get("encoding"), kwargs.get("encoding") or "utf-8")
+        stdout = self.PNP_JSON.decode(encoding, kwargs.get("errors") or "strict")
+        return subprocess.CompletedProcess(args[0], 0, stdout, "")
+
+    def test_traditional_chinese_device_names_do_not_hide_devices(self):
+        with patch.object(can_runtime.platform, "system", return_value="Windows"), patch.object(
+            can_runtime.subprocess, "run", side_effect=self.fake_run
+        ) as run:
+            devices = can_runtime.scan_usb_can_devices()
+        self.assertEqual(run.call_args.kwargs["encoding"], "oem")
+        self.assertEqual([(d["name"], d["channel"]) for d in devices], [("PEAK PCAN-USB", "PCAN_USBBUS1")])
+        self.assertEqual(devices[0]["friendly_name"], "PCAN-USB 介面")
 
 
 if __name__ == "__main__":
