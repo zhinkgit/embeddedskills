@@ -131,6 +131,14 @@ def _ip_addresses(text):
     return addresses
 
 
+def _same_ip(a, b):
+    """比较两个 IP 地址；同一次追踪中若 IPv6 仅一侧省略 scope_id，按地址本体比较。"""
+    if isinstance(a, ipaddress.IPv6Address) and isinstance(b, ipaddress.IPv6Address):
+        if a.scope_id is None or b.scope_id is None:
+            return a.packed == b.packed
+    return a == b
+
+
 def _traceroute_destination(target, header_lines):
     """目标 IP：目标本身是 IP 时直接使用，否则取 tracert/traceroute 标题行里解析出的地址。"""
     try:
@@ -138,7 +146,7 @@ def _traceroute_destination(target, header_lines):
     except ValueError:
         pass
     for line in header_lines:
-        for bracketed in re.findall(r"[\[(]([0-9A-Fa-f:.]+)[\])]", line):
+        for bracketed in re.findall(r"[\[(]([0-9A-Fa-f:.]+(?:%[^\s\[\]()]+)?)[\])]", line):
             try:
                 return ipaddress.ip_address(bracketed)
             except ValueError:
@@ -178,7 +186,11 @@ def traceroute(target, timeout_ms=1000):
             header.append(line)
 
     destination = _traceroute_destination(target, header)
-    reachable = destination is not None and any(destination in _ip_addresses(hop["detail"]) for hop in hops)
+    reachable = destination is not None and any(
+        _same_ip(destination, addr)
+        for hop in hops
+        for addr in _ip_addresses(hop["detail"])
+    )
     return {"target": target, "hops": hops, "reachable": reachable}
 
 

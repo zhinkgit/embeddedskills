@@ -30,8 +30,10 @@ DEFAULT_PORTS = [
 
 def parse_ports(port_str):
     """解析端口字符串，支持逗号分隔和范围表示。例如: '80,443,8000-8100'"""
-    if not port_str:
+    if port_str is None or port_str == "":
         return DEFAULT_PORTS
+    if not isinstance(port_str, str):
+        raise ValueError(f"无效的端口配置: {port_str!r}，端口列表应为字符串")
 
     def port_number(text, part):
         text = text.strip()

@@ -248,6 +248,18 @@ def check_interface_available(interface_name: str) -> bool:
         return False
 
 
+_WINDOWS_PNP_JSON_COMMAND = (
+    "$json = Get-PnpDevice -Class USB -Status OK "
+    "| Select-Object -Property InstanceId,FriendlyName "
+    "| ConvertTo-Json; "
+    "if ($json) { "
+    "$bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($json); "
+    "$stdout = [Console]::OpenStandardOutput(); "
+    "$stdout.Write($bytes, 0, $bytes.Length); "
+    "$stdout.Flush() }"
+)
+
+
 def scan_usb_can_devices() -> list[dict]:
     """扫描 USB-CAN 设备"""
     known_devices, _ = load_known_devices()
@@ -260,19 +272,18 @@ def scan_usb_can_devices() -> list[dict]:
     if is_windows:
         try:
             result = subprocess.run(
-                ["powershell", "-Command",
-                 "Get-PnpDevice -Class USB -Status OK | Select-Object -Property InstanceId,FriendlyName | ConvertTo-Json"],
-                # Windows PowerShell 写管道时用 OEM 代码页（繁中 cp950、简中 cp936 等）；
-                # 不指定编码时 Python 的 UTF-8 模式（3.15 起默认）会解码失败，导致设备列表为空
-                capture_output=True, text=True, encoding="oem", errors="replace", timeout=10
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PNP_JSON_COMMAND],
+                # PowerShell 侧直接向标准输出写无 BOM UTF-8 字节，二进制捕获避免非 UTF-8 stderr 触发解码异常
+                capture_output=True, timeout=10,
             )
-            if result.returncode == 0 and result.stdout.strip():
-                devices = json.loads(result.stdout)
+            stdout_text = result.stdout.decode("utf-8") if result.stdout else ""
+            if result.returncode == 0 and stdout_text.strip():
+                devices = json.loads(stdout_text)
                 if isinstance(devices, dict):
                     devices = [devices]
                 for dev in devices:
-                    instance_id = dev.get("InstanceId", "").upper()
-                    friendly = dev.get("FriendlyName", "")
+                    instance_id = (dev.get("InstanceId") or "").upper()
+                    friendly = dev.get("FriendlyName") or ""
                     for known in known_devices:
                         vid = known["vid"].upper()
                         pid = known["pid"].upper()

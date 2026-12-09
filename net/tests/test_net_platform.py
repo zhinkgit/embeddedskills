@@ -147,6 +147,40 @@ class PingTests(unittest.TestCase):
         result = self.traceroute_with_output("Windows", "10.0.0.1", output)
         self.assertFalse(result["reachable"], result)
 
+    def test_traceroute_scoped_ipv6_and_multi_ip_hostname(self):
+        # 1. 目标带 %9，实际 tracert hop 省略 %9，应判为可达
+        win_scoped = (
+            "\nTracing route to fe80::1%9 over a maximum of 30 hops\n\n"
+            "  1    <1 ms    <1 ms    <1 ms  fe80::1\n\nTrace complete.\n"
+        )
+        self.assertTrue(self.traceroute_with_output("Windows", "fe80::1%9", win_scoped)["reachable"])
+
+        # 2. 主机名标题带 [fe80::1%9] / (fe80::1%eth0) 应可正确提取并匹配
+        win_host_scoped = (
+            "\nTracing route to peer.local [fe80::1%9] over a maximum of 30 hops\n\n"
+            "  1    <1 ms    <1 ms    <1 ms  fe80::1\n"
+        )
+        linux_host_scoped = (
+            "traceroute to peer.local (fe80::1%eth0), 30 hops max, 80 byte packets\n"
+            " 1  fe80::1%eth0  0.210 ms  0.190 ms  0.180 ms\n"
+        )
+        self.assertTrue(self.traceroute_with_output("Windows", "peer.local", win_host_scoped)["reachable"])
+        self.assertTrue(self.traceroute_with_output("Linux", "peer.local", linux_host_scoped)["reachable"])
+
+        # 3. 两侧均显式携带不同 scope_id，应保留接口区分判为不可达
+        scope_mismatch = (
+            "\nTracing route to fe80::1%9 over a maximum of 30 hops\n\n"
+            "  1    <1 ms    <1 ms    <1 ms  fe80::1%12\n"
+        )
+        self.assertFalse(self.traceroute_with_output("Windows", "fe80::1%9", scope_mismatch)["reachable"])
+
+        # 4. 多 IP 主机名：标题选中 1.0.0.1，hop 仅经过 1.1.1.1 时应判为不可达
+        multi_ip = (
+            "traceroute to one.one.one.one (1.0.0.1), 30 hops max, 60 byte packets\n"
+            " 1  1.1.1.1  1.200 ms  1.100 ms  1.050 ms\n"
+        )
+        self.assertFalse(self.traceroute_with_output("Linux", "one.one.one.one", multi_ip)["reachable"])
+
     def test_missing_traceroute_and_nonzero_exit_are_errors(self):
         with patch.object(net_ping.subprocess, "run", side_effect=FileNotFoundError("missing")):
             self.assertIn("error", net_ping.traceroute("127.0.0.1"))

@@ -1,5 +1,8 @@
 from contextlib import ExitStack
+import json
 from pathlib import Path
+import platform
+import shutil
 import subprocess
 import sys
 import types
@@ -72,27 +75,45 @@ class CanDiscoveryTests(unittest.TestCase):
 
 
 class WindowsUsbScanTests(unittest.TestCase):
-    """Windows PowerShell 按 OEM 代码页输出 JSON，设备名可能含中文。"""
+    """Windows PowerShell 显式输出无 BOM UTF-8 JSON，不受控制台代码页影响。"""
 
-    PNP_JSON = (
-        '[{"InstanceId":"USB\\\\VID_0C72&PID_000C\\\\0001","FriendlyName":"PCAN-USB 介面"},'
-        '{"InstanceId":"USB\\\\ROOT_HUB30\\\\4&1","FriendlyName":"USB 根集線器 (USB 3.0)"}]'
-    ).encode("cp950")
+    PNP_JSON = json.dumps([
+        {"InstanceId": r"USB\VID_0C72&PID_000C\0001", "FriendlyName": 'PCAN-USB 介面 "A"'},
+        {"InstanceId": r"USB\ROOT_HUB30\4&1", "FriendlyName": 'USB 根集線器 "3.0"'},
+    ], ensure_ascii=False).encode("utf-8")
 
     def fake_run(self, *args, **kwargs):
-        # 模拟 subprocess：按调用方给的编码解码；未指定时按 UTF-8 模式解码（Python 3.15 起默认）
-        encoding = {"oem": "cp950"}.get(kwargs.get("encoding"), kwargs.get("encoding") or "utf-8")
-        stdout = self.PNP_JSON.decode(encoding, kwargs.get("errors") or "strict")
-        return subprocess.CompletedProcess(args[0], 0, stdout, "")
+        # 模拟有效 UTF-8 stdout + CP936 非 UTF-8 stderr，验证二进制捕获不会因 stderr 编码异常
+        self.assertFalse(kwargs.get("text"))
+        return subprocess.CompletedProcess(args[0], 0, self.PNP_JSON, "警告：中文错误".encode("cp936"))
 
-    def test_traditional_chinese_device_names_do_not_hide_devices(self):
+    def test_utf8_json_with_chinese_quotes_and_cp936_stderr_is_parsed(self):
         with patch.object(can_runtime.platform, "system", return_value="Windows"), patch.object(
             can_runtime.subprocess, "run", side_effect=self.fake_run
         ) as run:
             devices = can_runtime.scan_usb_can_devices()
-        self.assertEqual(run.call_args.kwargs["encoding"], "oem")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:4], ["powershell", "-NoProfile", "-NonInteractive", "-Command"])
         self.assertEqual([(d["name"], d["channel"]) for d in devices], [("PEAK PCAN-USB", "PCAN_USBBUS1")])
-        self.assertEqual(devices[0]["friendly_name"], "PCAN-USB 介面")
+        self.assertEqual(devices[0]["friendly_name"], 'PCAN-USB 介面 "A"')
+
+    @unittest.skipUnless(platform.system() == "Windows" and shutil.which("powershell"), "requires Windows PowerShell")
+    def test_real_powershell_production_command_handles_utf8_quotes_and_stderr(self):
+        stub = (
+            'function Get-PnpDevice { '
+            '[Console]::Error.WriteLine("中文警告"); '
+            '[pscustomobject]@{InstanceId="USB\\VID_0C72&PID_000C\\0001";FriendlyName="PCAN-USB 介面 `"中`"x"} '
+            '}; '
+        )
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", stub + can_runtime._WINDOWS_PNP_JSON_COMMAND],
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0)
+        data = json.loads(result.stdout.decode("utf-8"))
+        if isinstance(data, dict):
+            data = [data]
+        self.assertEqual(data[0]["FriendlyName"], 'PCAN-USB 介面 "中"x')
 
 
 if __name__ == "__main__":
