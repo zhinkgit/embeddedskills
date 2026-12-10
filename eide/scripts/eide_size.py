@@ -8,7 +8,14 @@ import sys
 from pathlib import Path
 from shutil import which
 
-from eide_runtime import ArgumentParser, EnvConfigError, load_env_config, output_json, run_cli
+from eide_runtime import (
+    ArgumentParser,
+    EnvConfigError,
+    hidden_subprocess_kwargs,
+    load_env_config,
+    output_json,
+    run_cli,
+)
 
 
 def _find_size_tool(prefix: str) -> str:
