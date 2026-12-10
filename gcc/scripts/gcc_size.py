@@ -68,24 +68,27 @@ def _parse_size_sysv(output: str) -> list[dict]:
     return sections
 
 
+def _ld_number(digits: str, unit: str) -> int:
+    """链接脚本中的数值：十进制或 0x 十六进制，可带 K/M/G 后缀"""
+    scale = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}[unit.upper()]
+    return int(digits, 0) * scale
+
+
 def _parse_linker_script(ld_path: str) -> dict:
     """从链接脚本解析 MEMORY 区域"""
     content = Path(ld_path).read_text(encoding="utf-8", errors="replace")
     regions = {}
+    # ORIGIN/LENGTH 可写成十进制或 0x 十六进制并带 K/M/G 后缀，
+    # 也可缩写为 org/o、len/l；属性括号可省略
+    number = r"(0x[0-9a-fA-F]+|\d+)\s*([KMG]?)\b"
     for m in re.finditer(
-        r"(\w+)\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)([KMG]?)",
+        r"(\w+)\s*(?:\([^)]*\))?\s*:\s*(?:ORIGIN|org|o)\s*=\s*" + number
+        + r"\s*,\s*(?:LENGTH|len|l)\s*=\s*" + number,
         content, re.IGNORECASE,
     ):
         name = m.group(1).upper()
-        origin = int(m.group(2), 16)
-        length = int(m.group(3))
-        unit = m.group(4).upper()
-        if unit == "K":
-            length *= 1024
-        elif unit == "M":
-            length *= 1024 * 1024
-        elif unit == "G":
-            length *= 1024 * 1024 * 1024
+        origin = _ld_number(m.group(2), m.group(3))
+        length = _ld_number(m.group(4), m.group(5))
         regions[name] = {"origin": origin, "length": length}
     return regions
 
@@ -126,13 +129,13 @@ def analyze(elf: str, toolchain_prefix: str, toolchain_path: str,
         if ld_path.exists():
             regions = _parse_linker_script(str(ld_path))
             details["linker_script"] = str(ld_path)
-            if "FLASH" in regions:
+            if regions.get("FLASH", {}).get("length"):
                 flash_total = regions["FLASH"]["length"]
                 summary["flash_total"] = flash_total
                 summary["flash_percent"] = round(
                     summary["flash_used"] / flash_total * 100, 2
                 )
-            if "RAM" in regions:
+            if regions.get("RAM", {}).get("length"):
                 ram_total = regions["RAM"]["length"]
                 summary["ram_total"] = ram_total
                 summary["ram_percent"] = round(
